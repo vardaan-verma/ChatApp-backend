@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { authenticate } from "../middleware/auth";
-import { downloadAttachment } from "../controllers/attachment";
+import { authenticate } from "../middleware/auth.js";
+import { downloadAttachment } from "../controllers/attachment.js";
 
 const router = Router();
 

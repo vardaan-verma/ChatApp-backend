@@ -1,14 +1,14 @@
 import type { Server } from "socket.io";
-import authSocket from "../middleware/authSocket";
-import type { CustomSocket } from "../types/Socket";
-import { ChatEventEnum } from "../utils/constants";
-import { socketLogger } from "../utils/socketLogger";
+import authSocket from "../middleware/authSocket.js";
+import type { CustomSocket } from "../types/Socket.js";
+import { ChatEventEnum } from "../utils/constants.js";
+import { socketLogger } from "../utils/socketLogger.js";
 import {
   ConnectionHandlers,
   OnlineStatusHandlers,
   TypingHandlers,
   ChatRoomHandlers,
-} from "./features";
+} from "./features/index.js";
 
 const onlineSocketsByUser = new Map<string, Set<string>>();
 const adminIds = new Set<string>();

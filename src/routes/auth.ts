@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { getMe, login, logout } from "../controllers/auth";
-import { authenticate } from "../middleware/auth";
-import { loginRateLimiter } from "../middleware/rateLimit";
+import { getMe, login, logout } from "../controllers/auth.js";
+import { authenticate } from "../middleware/auth.js";
+import { loginRateLimiter } from "../middleware/rateLimit.js";
 
 const router = Router();
 

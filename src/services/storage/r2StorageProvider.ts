@@ -12,7 +12,7 @@ import type {
   HeadObjectResult,
   PutObjectInput,
   StorageProvider,
-} from "./types";
+} from "./types.js";
 
 interface R2Config {
   accountId: string;

@@ -1,18 +1,18 @@
 import type { Request, Response, NextFunction } from "express";
 import type { Server as SocketIOServer } from "socket.io";
-import { prisma } from "../../database/prisma";
-import ApiError from "../../utils/ApiError";
-import { ApiResponse } from "../../utils/ApiResponse";
-import { ChatEventEnum } from "../../utils/constants";
+import { prisma } from "../../database/prisma.js";
+import ApiError from "../../utils/ApiError.js";
+import { ApiResponse } from "../../utils/ApiResponse.js";
+import { ChatEventEnum } from "../../utils/constants.js";
 import {
   assertConversationAccess,
   assertValidUuid,
   convRoom,
   isValidUuid,
   userRoom,
-} from "../../utils/conversationAuth";
-import { getStorageProvider } from "../../services/storage";
-import { resolveCustomAvatarUrl } from "../../utils/avatars";
+} from "../../utils/conversationAuth.js";
+import { getStorageProvider } from "../../services/storage/index.js";
+import { resolveCustomAvatarUrl } from "../../utils/avatars.js";
 
 const memberSelect = {
   userId: true,

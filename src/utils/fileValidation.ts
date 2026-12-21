@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import path from "path";
-import ApiError from "./ApiError";
+import ApiError from "./ApiError.js";
 
 export const MAX_UPLOAD_SIZE_BYTES = Math.min(
   26_214_400,

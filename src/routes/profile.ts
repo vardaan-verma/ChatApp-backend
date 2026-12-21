@@ -1,11 +1,11 @@
 import { Router } from "express";
-import { authenticate } from "../middleware/auth";
-import { fileUploadRateLimiter } from "../middleware/rateLimit";
-import { profileAvatarUpload } from "../middleware/upload";
+import { authenticate } from "../middleware/auth.js";
+import { fileUploadRateLimiter } from "../middleware/rateLimit.js";
+import { profileAvatarUpload } from "../middleware/upload.js";
 import {
   deleteMyProfileAvatar,
   uploadMyProfileAvatar,
-} from "../controllers/profile";
+} from "../controllers/profile.js";
 
 const router = Router();
 

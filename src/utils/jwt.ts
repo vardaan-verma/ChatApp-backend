@@ -1,4 +1,4 @@
-import { JwtPayload } from "../types/custom";
+import { JwtPayload } from "../types/custom.js";
 
 export async function verifyJWT(token: string): Promise<JwtPayload | null> {
   try {

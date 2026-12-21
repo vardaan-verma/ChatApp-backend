@@ -1,11 +1,11 @@
-import type { CustomSocket } from "../../../types/Socket";
-import { ChatEventEnum } from "../../../utils/constants";
+import type { CustomSocket } from "../../../types/Socket.js";
+import { ChatEventEnum } from "../../../utils/constants.js";
 import {
   canAccessConversation,
   convRoom,
-} from "../../../utils/conversationAuth";
-import { validateActiveSessionById } from "../../../utils/session";
-import { socketLogger } from "../../../utils/socketLogger";
+} from "../../../utils/conversationAuth.js";
+import { validateActiveSessionById } from "../../../utils/session.js";
+import { socketLogger } from "../../../utils/socketLogger.js";
 
 interface JoinChatPayload {
   chatId?: string;

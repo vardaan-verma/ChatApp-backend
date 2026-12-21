@@ -1,12 +1,12 @@
-import "../config/env";
+import "../config/env.js";
 import readline from "readline";
-import { disconnectPrisma, prisma } from "../database/prisma";
+import { disconnectPrisma, prisma } from "../database/prisma.js";
 import {
   hashPassword,
   isValidUserId,
   normalizeUserId,
-} from "../utils/password";
-import { ADMIN_DEDICATED_AVATAR_ID } from "../utils/avatars";
+} from "../utils/password.js";
+import { ADMIN_DEDICATED_AVATAR_ID } from "../utils/avatars.js";
 
 function promptInput(question: string): Promise<string> {
   const rl = readline.createInterface({

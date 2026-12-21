@@ -1,17 +1,17 @@
 import { Router } from "express";
-import { authenticate } from "../middleware/auth";
+import { authenticate } from "../middleware/auth.js";
 import {
   fileUploadRateLimiter,
   messageRateLimiter,
-} from "../middleware/rateLimit";
-import { optionalAttachmentUpload } from "../middleware/upload";
+} from "../middleware/rateLimit.js";
+import { optionalAttachmentUpload } from "../middleware/upload.js";
 import {
   deleteMessage,
   deleteMessageForMe,
   getMessages,
   markMessagesAsRead,
   sendMessage,
-} from "../controllers/message/pgMessageController";
+} from "../controllers/message/pgMessageController.js";
 
 const router = Router();
 

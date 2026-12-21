@@ -1,6 +1,6 @@
-import { LocalStorageProvider } from "./localStorageProvider";
-import { R2StorageProvider } from "./r2StorageProvider";
-import type { StorageProvider, StorageProviderName } from "./types";
+import { LocalStorageProvider } from "./localStorageProvider.js";
+import { R2StorageProvider } from "./r2StorageProvider.js";
+import type { StorageProvider, StorageProviderName } from "./types.js";
 
 let cachedLocal: LocalStorageProvider | null = null;
 let cachedR2: R2StorageProvider | null = null;

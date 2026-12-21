@@ -1,6 +1,6 @@
-import type { CustomSocket } from "../../../types/Socket";
-import { ChatEventEnum } from "../../../utils/constants";
-import { userRoom } from "../../../utils/conversationAuth";
+import type { CustomSocket } from "../../../types/Socket.js";
+import { ChatEventEnum } from "../../../utils/constants.js";
+import { userRoom } from "../../../utils/conversationAuth.js";
 
 export class OnlineStatusHandlers {
   static setupOnlineStatusHandlers(

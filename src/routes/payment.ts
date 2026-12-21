@@ -1,11 +1,11 @@
 import { Router } from "express";
-import { authenticate } from "../middleware/auth";
+import { authenticate } from "../middleware/auth.js";
 import {
   getActiveQr,
   getMyPaymentHistory,
   getMyPaymentSummary,
   getQrImage,
-} from "../controllers/payment";
+} from "../controllers/payment.js";
 
 const router = Router();
 

@@ -1,6 +1,6 @@
-import type { CustomSocket } from "../../../types/Socket";
-import { ChatEventEnum } from "../../../utils/constants";
-import { socketLogger } from "../../../utils/socketLogger";
+import type { CustomSocket } from "../../../types/Socket.js";
+import { ChatEventEnum } from "../../../utils/constants.js";
+import { socketLogger } from "../../../utils/socketLogger.js";
 
 type PingAck = (res: { timestamp: number }) => void;
 

@@ -2,14 +2,14 @@ import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
 import type { Server as SocketIOServer } from "socket.io";
 import { Prisma } from "@prisma/client";
-import { prisma } from "../database/prisma";
-import ApiError from "../utils/ApiError";
-import { ApiResponse } from "../utils/ApiResponse";
-import { ChatEventEnum } from "../utils/constants";
-import { assertValidUuid, userRoom } from "../utils/conversationAuth";
-import { getStorageProvider } from "../services/storage";
-import { sanitizeFilename, validateUploadedFile } from "../utils/fileValidation";
-import { MAX_QR_IMAGE_BYTES, parseInrAmount } from "../utils/paymentValidation";
+import { prisma } from "../database/prisma.js";
+import ApiError from "../utils/ApiError.js";
+import { ApiResponse } from "../utils/ApiResponse.js";
+import { ChatEventEnum } from "../utils/constants.js";
+import { assertValidUuid, userRoom } from "../utils/conversationAuth.js";
+import { getStorageProvider } from "../services/storage/index.js";
+import { sanitizeFilename, validateUploadedFile } from "../utils/fileValidation.js";
+import { MAX_QR_IMAGE_BYTES, parseInrAmount } from "../utils/paymentValidation.js";
 
 function serializeQr(qr: {
   id: string;

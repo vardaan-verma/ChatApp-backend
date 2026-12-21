@@ -1,26 +1,26 @@
 import type { Request, Response, NextFunction } from "express";
 import type { Server as SocketIOServer } from "socket.io";
-import { prisma } from "../database/prisma";
-import ApiError from "../utils/ApiError";
-import { ApiResponse } from "../utils/ApiResponse";
+import { prisma } from "../database/prisma.js";
+import ApiError from "../utils/ApiError.js";
+import { ApiResponse } from "../utils/ApiResponse.js";
 import {
   generateRandomPassword,
   generateUserIdCandidate,
   hashPassword,
   isValidUserId,
   normalizeUserId,
-} from "../utils/password";
+} from "../utils/password.js";
 import {
   disconnectUserSockets,
   revokeAllUserSessions,
-} from "../utils/session";
-import { getStorageProvider } from "../services/storage";
+} from "../utils/session.js";
+import { getStorageProvider } from "../services/storage/index.js";
 import {
   ALL_AVATAR_IDS,
   isValidAvatarId,
   pickNextClientAvatarId,
   resolveCustomAvatarUrl,
-} from "../utils/avatars";
+} from "../utils/avatars.js";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

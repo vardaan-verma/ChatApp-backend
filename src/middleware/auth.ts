@@ -1,11 +1,11 @@
 import type { Request, Response, NextFunction } from "express";
-import ApiError from "../utils/ApiError";
-import { isOriginAllowed } from "../config/cors";
-import { resolveCustomAvatarUrl } from "../utils/avatars";
+import ApiError from "../utils/ApiError.js";
+import { isOriginAllowed } from "../config/cors.js";
+import { resolveCustomAvatarUrl } from "../utils/avatars.js";
 import {
   SESSION_COOKIE_NAME,
   validateSessionToken,
-} from "../utils/session";
+} from "../utils/session.js";
 
 /**
  * Validates the HttpOnly session cookie against Neon PostgreSQL.

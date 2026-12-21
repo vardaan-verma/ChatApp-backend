@@ -7,7 +7,7 @@ import type {
   HeadObjectResult,
   PutObjectInput,
   StorageProvider,
-} from "./types";
+} from "./types.js";
 
 export class LocalStorageProvider implements StorageProvider {
   readonly providerType = "LOCAL" as const;

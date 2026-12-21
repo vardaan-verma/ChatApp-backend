@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { authenticate } from "../middleware/auth";
-import { getUserAvatarImage } from "../controllers/profile";
+import { authenticate } from "../middleware/auth.js";
+import { getUserAvatarImage } from "../controllers/profile.js";
 
 const router = Router();
 

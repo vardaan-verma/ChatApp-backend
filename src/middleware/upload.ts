@@ -1,8 +1,8 @@
 import type { Request, Response, NextFunction } from "express";
 import multer from "multer";
-import ApiError from "../utils/ApiError";
-import { MAX_UPLOAD_SIZE_BYTES } from "../utils/fileValidation";
-import { MAX_QR_IMAGE_BYTES } from "../utils/paymentValidation";
+import ApiError from "../utils/ApiError.js";
+import { MAX_UPLOAD_SIZE_BYTES } from "../utils/fileValidation.js";
+import { MAX_QR_IMAGE_BYTES } from "../utils/paymentValidation.js";
 
 const upload = multer({
   storage: multer.memoryStorage(),

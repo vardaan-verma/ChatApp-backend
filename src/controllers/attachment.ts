@@ -1,12 +1,12 @@
 import type { Request, Response, NextFunction } from "express";
-import { prisma } from "../database/prisma";
-import ApiError from "../utils/ApiError";
+import { prisma } from "../database/prisma.js";
+import ApiError from "../utils/ApiError.js";
 import {
   assertConversationAccess,
   assertValidUuid,
-} from "../utils/conversationAuth";
-import { sanitizeFilename } from "../utils/fileValidation";
-import { getStorageProvider } from "../services/storage";
+} from "../utils/conversationAuth.js";
+import { sanitizeFilename } from "../utils/fileValidation.js";
+import { getStorageProvider } from "../services/storage/index.js";
 
 const SAFE_INLINE_IMAGE_MIMES = new Set([
   "image/jpeg",

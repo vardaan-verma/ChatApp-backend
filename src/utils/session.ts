@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import type { Request, Response } from "express";
 import type { Server as SocketIOServer } from "socket.io";
-import { prisma } from "../database/prisma";
+import { prisma } from "../database/prisma.js";
 
 export const SESSION_COOKIE_NAME = "weechat_session";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days

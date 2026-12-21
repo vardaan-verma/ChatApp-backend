@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { authenticate, requireAdmin } from "../middleware/auth";
-import { chatCreationRateLimiter } from "../middleware/rateLimit";
+import { authenticate, requireAdmin } from "../middleware/auth.js";
+import { chatCreationRateLimiter } from "../middleware/rateLimit.js";
 import {
   addGroupMembers,
   createGroupConversation,
@@ -11,7 +11,7 @@ import {
   listConversations,
   removeGroupMember,
   updateGroupConversation,
-} from "../controllers/chat/pgChatController";
+} from "../controllers/chat/pgChatController.js";
 
 const router = Router();
 

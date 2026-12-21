@@ -1,6 +1,6 @@
-import "../config/env";
-import { disconnectPrisma } from "../database/prisma";
-import { backfillMissingAvatars } from "../utils/avatars";
+import "../config/env.js";
+import { disconnectPrisma } from "../database/prisma.js";
+import { backfillMissingAvatars } from "../utils/avatars.js";
 
 async function main() {
   try {

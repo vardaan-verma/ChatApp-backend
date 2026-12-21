@@ -1,4 +1,4 @@
-import ApiError from "./ApiError";
+import ApiError from "./ApiError.js";
 
 export const MAX_QR_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB
 const MAX_AMOUNT_PAISE = 1_000_000_000; // ₹10,000,000.00 (1 Crore INR max safety limit)

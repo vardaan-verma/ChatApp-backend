@@ -1,13 +1,13 @@
 import type { Request, Response, NextFunction } from "express";
-import { prisma } from "../database/prisma";
-import ApiError from "../utils/ApiError";
-import { ApiResponse } from "../utils/ApiResponse";
+import { prisma } from "../database/prisma.js";
+import ApiError from "../utils/ApiError.js";
+import { ApiResponse } from "../utils/ApiResponse.js";
 import {
   isValidUserId,
   normalizeUserId,
   verifyPassword,
-} from "../utils/password";
-import { resolveCustomAvatarUrl } from "../utils/avatars";
+} from "../utils/password.js";
+import { resolveCustomAvatarUrl } from "../utils/avatars.js";
 import type { Server as SocketIOServer } from "socket.io";
 import {
   clearSessionCookie,
@@ -16,7 +16,7 @@ import {
   revokeSessionByToken,
   SESSION_COOKIE_NAME,
   setSessionCookie,
-} from "../utils/session";
+} from "../utils/session.js";
 
 // Precomputed dummy Argon2id hash to prevent user-enumeration via timing side-channel
 const DUMMY_HASH =

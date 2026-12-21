@@ -7,7 +7,7 @@ import {
   resetClientPassword,
   suspendClient,
   updateClientAvatar,
-} from "../controllers/admin";
+} from "../controllers/admin.js";
 import {
   activateQrCode,
   approvePayment,
@@ -21,10 +21,10 @@ import {
   listPaymentAuditLogs,
   listQrCodes,
   uploadQrCode,
-} from "../controllers/payment";
-import { authenticate, requireAdmin } from "../middleware/auth";
-import { adminActionRateLimiter } from "../middleware/rateLimit";
-import { qrImageUpload } from "../middleware/upload";
+} from "../controllers/payment.js";
+import { authenticate, requireAdmin } from "../middleware/auth.js";
+import { adminActionRateLimiter } from "../middleware/rateLimit.js";
+import { qrImageUpload } from "../middleware/upload.js";
 
 const router = Router();
 

@@ -1,4 +1,4 @@
-import "./config/env";
+import "./config/env.js";
 import express from "express";
 import http from "http";
 import { Server } from "socket.io";
@@ -8,8 +8,8 @@ import requestIp from "request-ip";
 import cookieParser from "cookie-parser";
 import morgan from "morgan";
 import compression from "compression";
-import { corsOriginValidator, getConfiguredOrigins } from "./config/cors";
-import { socketLogger } from "./utils/socketLogger";
+import { corsOriginValidator, getConfiguredOrigins } from "./config/cors.js";
+import { socketLogger } from "./utils/socketLogger.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -86,7 +86,7 @@ app.use(
 );
 app.use(cookieParser());
 
-import { csrfOriginCheck } from "./middleware/auth";
+import { csrfOriginCheck } from "./middleware/auth.js";
 app.use(csrfOriginCheck);
 
 app.get("/api/v1/ping", (req, res) => {
@@ -115,17 +115,17 @@ app.get("/", (req, res) => {
 });
 
 // Routes
-import authRouter from "./routes/auth";
-import adminRouter from "./routes/admin";
-import chatRouter from "./routes/chat";
-import messageRouter from "./routes/message";
-import attachmentRouter from "./routes/attachment";
-import paymentRouter from "./routes/payment";
-import profileRouter from "./routes/profile";
-import usersRouter from "./routes/users";
-import { checkDatabaseHealth, disconnectPrisma } from "./database/prisma";
-import { errorHandler } from "./middleware/errorHandler";
-import { initializeSocketIO } from "./socket";
+import authRouter from "./routes/auth.js";
+import adminRouter from "./routes/admin.js";
+import chatRouter from "./routes/chat.js";
+import messageRouter from "./routes/message.js";
+import attachmentRouter from "./routes/attachment.js";
+import paymentRouter from "./routes/payment.js";
+import profileRouter from "./routes/profile.js";
+import usersRouter from "./routes/users.js";
+import { checkDatabaseHealth, disconnectPrisma } from "./database/prisma.js";
+import { errorHandler } from "./middleware/errorHandler.js";
+import { initializeSocketIO } from "./socket/index.js";
 
 initializeSocketIO(io);
 

@@ -2,18 +2,18 @@ import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
 import type { Server as SocketIOServer } from "socket.io";
 import sharp from "sharp";
-import { prisma } from "../database/prisma";
-import ApiError from "../utils/ApiError";
-import { ApiResponse } from "../utils/ApiResponse";
-import { ChatEventEnum } from "../utils/constants";
-import { resolveCustomAvatarUrl } from "../utils/avatars";
+import { prisma } from "../database/prisma.js";
+import ApiError from "../utils/ApiError.js";
+import { ApiResponse } from "../utils/ApiResponse.js";
+import { ChatEventEnum } from "../utils/constants.js";
+import { resolveCustomAvatarUrl } from "../utils/avatars.js";
 import {
   assertValidUuid,
   convRoom,
   userRoom,
-} from "../utils/conversationAuth";
-import { validateUploadedFile } from "../utils/fileValidation";
-import { getStorageProvider } from "../services/storage";
+} from "../utils/conversationAuth.js";
+import { validateUploadedFile } from "../utils/fileValidation.js";
+import { getStorageProvider } from "../services/storage/index.js";
 
 const TARGET_AVATAR_SIZE = 512;
 

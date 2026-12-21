@@ -1,5 +1,5 @@
 import type { ErrorRequestHandler } from "express";
-import ApiError from "../utils/ApiError";
+import ApiError from "../utils/ApiError.js";
 
 export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   void next;

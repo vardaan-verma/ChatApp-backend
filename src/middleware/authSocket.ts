@@ -1,10 +1,10 @@
-import type { ExtendedError } from "socket.io/dist/namespace";
-import type { CustomSocket } from "../types/Socket";
+import type { ExtendedError } from "socket.io";
+import type { CustomSocket } from "../types/Socket.js";
 import {
   SESSION_COOKIE_NAME,
   validateSessionToken,
-} from "../utils/session";
-import { socketLogger } from "../utils/socketLogger";
+} from "../utils/session.js";
+import { socketLogger } from "../utils/socketLogger.js";
 
 function parseCookieHeader(
   cookieHeader: string | undefined,

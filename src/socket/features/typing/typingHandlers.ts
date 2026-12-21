@@ -1,9 +1,9 @@
-import type { CustomSocket } from "../../../types/Socket";
-import { ChatEventEnum } from "../../../utils/constants";
+import type { CustomSocket } from "../../../types/Socket.js";
+import { ChatEventEnum } from "../../../utils/constants.js";
 import {
   canAccessConversation,
   convRoom,
-} from "../../../utils/conversationAuth";
+} from "../../../utils/conversationAuth.js";
 
 interface TypingPayload {
   chatId?: string;

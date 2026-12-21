@@ -1,25 +1,25 @@
 import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
 import type { Server as SocketIOServer } from "socket.io";
-import { prisma } from "../../database/prisma";
-import ApiError from "../../utils/ApiError";
-import { ApiResponse } from "../../utils/ApiResponse";
-import { ChatEventEnum } from "../../utils/constants";
+import { prisma } from "../../database/prisma.js";
+import ApiError from "../../utils/ApiError.js";
+import { ApiResponse } from "../../utils/ApiResponse.js";
+import { ChatEventEnum } from "../../utils/constants.js";
 import {
   assertConversationAccess,
   assertValidUuid,
   convRoom,
   userRoom,
-} from "../../utils/conversationAuth";
+} from "../../utils/conversationAuth.js";
 import {
   validateUploadedFile,
   type ValidatedFile,
-} from "../../utils/fileValidation";
-import { getStorageProvider } from "../../services/storage";
-import { resolveCustomAvatarUrl } from "../../utils/avatars";
-import { isAnyOtherUserOnline } from "../../socket";
-import { socketLogger } from "../../utils/socketLogger";
-import { getUnreadCountForConversation } from "../chat/pgChatController";
+} from "../../utils/fileValidation.js";
+import { getStorageProvider } from "../../services/storage/index.js";
+import { resolveCustomAvatarUrl } from "../../utils/avatars.js";
+import { isAnyOtherUserOnline } from "../../socket/index.js";
+import { socketLogger } from "../../utils/socketLogger.js";
+import { getUnreadCountForConversation } from "../chat/pgChatController.js";
 
 const attachmentSelect = {
   id: true,
