@@ -31,7 +31,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "@neon/config": "^1.18.1",
     "@neon/env": "^2.1.30",
-    "@prisma/client": "^6.19.3",
+    "@prisma/client": "6.19.3",
     "argon2": "^0.45.3",
     "axios": "^1.7.9",
     "compression": "^1.8.0",
@@ -71,7 +71,7 @@
     "eslint-plugin-prettier": "^5.2.6",
     "globals": "^16.0.0",
     "prettier": "^3.5.1",
-    "prisma": "^6.8.2",
+    "prisma": "6.19.3",
     "ts-node": "^10.9.2",
     "tsx": "^4.19.2",
     "typescript": "^5.8.3"
