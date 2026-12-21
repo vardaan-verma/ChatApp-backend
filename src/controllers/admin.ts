@@ -19,6 +19,7 @@ import {
   ALL_AVATAR_IDS,
   isValidAvatarId,
   pickNextClientAvatarId,
+  resolveCustomAvatarUrl,
 } from "../utils/avatars";
 
 const UUID_REGEX =
@@ -57,6 +58,8 @@ export const listClients = async (
         userId: true,
         displayName: true,
         avatarId: true,
+        customAvatarKey: true,
+        customAvatarVersion: true,
         role: true,
         status: true,
         createdAt: true,
@@ -65,9 +68,18 @@ export const listClients = async (
       },
     });
 
+    const formatted = clients.map(({ customAvatarKey, customAvatarVersion, ...rest }) => ({
+      ...rest,
+      avatarUrl: resolveCustomAvatarUrl({
+        id: rest.id,
+        customAvatarKey,
+        customAvatarVersion,
+      }),
+    }));
+
     res
       .status(200)
-      .json(new ApiResponse(200, { users: clients }, "Client accounts listed."));
+      .json(new ApiResponse(200, { users: formatted }, "Client accounts listed."));
   } catch (error) {
     next(error);
   }
@@ -202,15 +214,34 @@ export const updateClientAvatar = async (
         userId: true,
         displayName: true,
         avatarId: true,
+        customAvatarKey: true,
+        customAvatarVersion: true,
         role: true,
         status: true,
         updatedAt: true,
       },
     });
 
+    const { customAvatarKey, customAvatarVersion, ...safeUser } = updated;
+
     res
       .status(200)
-      .json(new ApiResponse(200, { user: updated }, "Client avatar updated."));
+      .json(
+        new ApiResponse(
+          200,
+          {
+            user: {
+              ...safeUser,
+              avatarUrl: resolveCustomAvatarUrl({
+                id: safeUser.id,
+                customAvatarKey,
+                customAvatarVersion,
+              }),
+            },
+          },
+          "Client avatar updated.",
+        ),
+      );
   } catch (error) {
     next(error);
   }
@@ -405,6 +436,17 @@ export const deleteClient = async (
       }
     } else {
       await prisma.user.delete({ where: { id } });
+    }
+
+    if (target.customAvatarKey) {
+      await getStorageProvider(target.customAvatarProvider || undefined)
+        .deleteObject(target.customAvatarKey)
+        .catch((err) => {
+          console.error("Failed to delete custom avatar on user delete:", {
+            storageKey: target.customAvatarKey,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
     }
 
     res

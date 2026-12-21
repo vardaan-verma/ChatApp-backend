@@ -121,6 +121,8 @@ import chatRouter from "./routes/chat";
 import messageRouter from "./routes/message";
 import attachmentRouter from "./routes/attachment";
 import paymentRouter from "./routes/payment";
+import profileRouter from "./routes/profile";
+import usersRouter from "./routes/users";
 import { checkDatabaseHealth, disconnectPrisma } from "./database/prisma";
 import { errorHandler } from "./middleware/errorHandler";
 import { initializeSocketIO } from "./socket";
@@ -134,6 +136,8 @@ app.use("/api/v1/chats", chatRouter);
 app.use("/api/v1/messages", messageRouter);
 app.use("/api/v1/attachments", attachmentRouter);
 app.use("/api/v1/payments", paymentRouter);
+app.use("/api/v1/profile", profileRouter);
+app.use("/api/v1/users", usersRouter);
 
 app.use(errorHandler);
 

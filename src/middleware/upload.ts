@@ -12,6 +12,8 @@ const upload = multer({
   },
 });
 
+export const MAX_PROFILE_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MiB
+
 const qrUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -19,6 +21,38 @@ const qrUpload = multer({
     files: 1,
   },
 });
+
+const avatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_PROFILE_AVATAR_BYTES,
+    files: 1,
+  },
+});
+
+export const profileAvatarUpload = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  avatarUpload.single("avatar")(req, res, (err: unknown) => {
+    if (!err) return next();
+
+    if (err instanceof multer.MulterError) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return next(
+          new ApiError(
+            413,
+            "Profile photo exceeds maximum allowed size of 5 MiB.",
+          ),
+        );
+      }
+      return next(new ApiError(400, err.message));
+    }
+
+    return next(err);
+  });
+};
 
 export const qrImageUpload = (
   req: Request,

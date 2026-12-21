@@ -7,6 +7,7 @@ import {
   normalizeUserId,
   verifyPassword,
 } from "../utils/password";
+import { resolveCustomAvatarUrl } from "../utils/avatars";
 import type { Server as SocketIOServer } from "socket.io";
 import {
   clearSessionCookie,
@@ -73,6 +74,7 @@ export const login = async (
             userId: user.userId,
             displayName: user.displayName,
             avatarId: user.avatarId,
+            avatarUrl: resolveCustomAvatarUrl(user),
             role: user.role,
             status: user.status,
           },
@@ -129,6 +131,7 @@ export const getMe = async (
             userId: req.user.userId,
             displayName: req.user.displayName,
             avatarId: req.user.avatarId,
+            avatarUrl: req.user.avatarUrl || null,
             role: req.user.role,
             status: req.user.status,
           },

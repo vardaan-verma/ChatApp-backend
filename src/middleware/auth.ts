@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import ApiError from "../utils/ApiError";
 import { isOriginAllowed } from "../config/cors";
+import { resolveCustomAvatarUrl } from "../utils/avatars";
 import {
   SESSION_COOKIE_NAME,
   validateSessionToken,
@@ -36,7 +37,7 @@ export const authenticate = async (
       sessionId: validated.sessionId,
       name: validated.user.displayName || validated.user.userId,
       username: validated.user.userId,
-      avatarUrl: "",
+      avatarUrl: resolveCustomAvatarUrl(validated.user) || "",
       email: "",
     };
 

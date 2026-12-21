@@ -77,6 +77,8 @@ export async function validateSessionToken(rawToken: string) {
           userId: true,
           displayName: true,
           avatarId: true,
+          customAvatarKey: true,
+          customAvatarVersion: true,
           role: true,
           status: true,
         },

@@ -16,6 +16,7 @@ import {
   type ValidatedFile,
 } from "../../utils/fileValidation";
 import { getStorageProvider } from "../../services/storage";
+import { resolveCustomAvatarUrl } from "../../utils/avatars";
 import { isAnyOtherUserOnline } from "../../socket";
 import { socketLogger } from "../../utils/socketLogger";
 import { getUnreadCountForConversation } from "../chat/pgChatController";
@@ -44,6 +45,8 @@ function formatMessage(m: {
     userId: string;
     displayName: string | null;
     avatarId: string | null;
+    customAvatarKey: string | null;
+    customAvatarVersion: number;
     role: "ADMIN" | "CLIENT";
   } | null;
   reads: Array<{ userId: string; readAt: Date }>;
@@ -71,6 +74,7 @@ function formatMessage(m: {
           userId: m.sender.userId,
           displayName: m.sender.displayName || m.sender.userId,
           avatarId: m.sender.avatarId,
+          avatarUrl: resolveCustomAvatarUrl(m.sender),
           role: m.sender.role,
         }
       : {
@@ -78,6 +82,7 @@ function formatMessage(m: {
           userId: "deleted",
           displayName: m.senderDisplayName || "Deleted User",
           avatarId: null,
+          avatarUrl: null,
           role: "CLIENT" as const,
         },
     readBy: m.reads,
@@ -148,6 +153,8 @@ export const getMessages = async (
               userId: true,
               displayName: true,
               avatarId: true,
+            customAvatarKey: true,
+            customAvatarVersion: true,
               role: true,
             },
           },
@@ -264,7 +271,7 @@ export const sendMessage = async (
         },
         include: {
           sender: {
-            select: { id: true, userId: true, displayName: true, avatarId: true, role: true },
+            select: { id: true, userId: true, displayName: true, avatarId: true, customAvatarKey: true, customAvatarVersion: true, role: true },
           },
           reads: { select: { userId: true, readAt: true } },
           attachments: { select: attachmentSelect },
@@ -328,7 +335,7 @@ export const sendMessage = async (
         },
         include: {
           sender: {
-            select: { id: true, userId: true, displayName: true, avatarId: true, role: true },
+            select: { id: true, userId: true, displayName: true, avatarId: true, customAvatarKey: true, customAvatarVersion: true, role: true },
           },
           reads: { select: { userId: true, readAt: true } },
           attachments: { select: attachmentSelect },
@@ -399,7 +406,7 @@ export const sendMessage = async (
         },
         include: {
           sender: {
-            select: { id: true, userId: true, displayName: true, avatarId: true, role: true },
+            select: { id: true, userId: true, displayName: true, avatarId: true, customAvatarKey: true, customAvatarVersion: true, role: true },
           },
           reads: { select: { userId: true, readAt: true } },
           attachments: { select: attachmentSelect },

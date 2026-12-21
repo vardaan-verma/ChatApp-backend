@@ -35,6 +35,9 @@ export const ChatEventEnum = Object.freeze({
   REMOVED_FROM_CHAT: "removedFromChat", // User removed from a chat by another
   UPDATE_GROUP_NAME_EVENT: "updateGroupName", // Specific event for group name change
 
+  // User Profile Events
+  USER_AVATAR_UPDATED_EVENT: "userAvatarUpdated",
+
   // Payment Events
   PAYMENT_UPDATED_EVENT: "paymentUpdated",
   PAYMENT_QR_UPDATED_EVENT: "paymentQrUpdated",

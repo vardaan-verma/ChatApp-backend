@@ -12,6 +12,7 @@ import {
   userRoom,
 } from "../../utils/conversationAuth";
 import { getStorageProvider } from "../../services/storage";
+import { resolveCustomAvatarUrl } from "../../utils/avatars";
 
 const memberSelect = {
   userId: true,
@@ -23,6 +24,8 @@ const memberSelect = {
       userId: true,
       displayName: true,
       avatarId: true,
+      customAvatarKey: true,
+      customAvatarVersion: true,
       role: true,
       status: true,
     },
@@ -171,6 +174,7 @@ export const listConversations = async (
           userId: m.user.userId,
           displayName: m.user.displayName,
           avatarId: m.user.avatarId,
+          avatarUrl: resolveCustomAvatarUrl(m.user),
           userRole: m.user.role,
           status: m.user.status,
           memberRole: m.role,
@@ -376,6 +380,7 @@ export const getConversationById = async (
             userId: m.user.userId,
             displayName: m.user.displayName,
             avatarId: m.user.avatarId,
+          avatarUrl: resolveCustomAvatarUrl(m.user),
             userRole: m.user.role,
             status: m.user.status,
             memberRole: m.role,
@@ -668,6 +673,7 @@ export const addGroupMembers = async (
             userId: m.user.userId,
             displayName: m.user.displayName,
             avatarId: m.user.avatarId,
+          avatarUrl: resolveCustomAvatarUrl(m.user),
             userRole: m.user.role,
             status: m.user.status,
             memberRole: m.role,

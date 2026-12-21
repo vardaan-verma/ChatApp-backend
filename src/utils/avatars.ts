@@ -17,6 +17,22 @@ export function isValidAvatarId(avatarId: string): boolean {
 }
 
 /**
+ * Resolves the backend-proxied, versioned custom profile photo path when set,
+ * or null if the user uses their illustrated SVG avatar.
+ */
+export function resolveCustomAvatarUrl(user: {
+  id?: string | null;
+  customAvatarKey?: string | null;
+  customAvatarVersion?: number | null;
+}): string | null {
+  if (!user.id || !user.customAvatarKey) {
+    return null;
+  }
+  const version = user.customAvatarVersion ?? 1;
+  return `/api/v1/users/${user.id}/avatar?v=${version}`;
+}
+
+/**
  * Picks the next persistent avatar for a client account, preferring unused
  * client avatars first before falling back to the least-used avatar.
  */
