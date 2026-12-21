@@ -1,0 +1,1203 @@
+import crypto from "crypto";
+import type { Request, Response, NextFunction } from "express";
+import type { Server as SocketIOServer } from "socket.io";
+import { Prisma } from "@prisma/client";
+import { prisma } from "../database/prisma";
+import ApiError from "../utils/ApiError";
+import { ApiResponse } from "../utils/ApiResponse";
+import { ChatEventEnum } from "../utils/constants";
+import { assertValidUuid, userRoom } from "../utils/conversationAuth";
+import { getStorageProvider } from "../services/storage";
+import { sanitizeFilename, validateUploadedFile } from "../utils/fileValidation";
+import { MAX_QR_IMAGE_BYTES, parseInrAmount } from "../utils/paymentValidation";
+
+function serializeQr(qr: {
+  id: string;
+  label: string;
+  mimeType: string;
+  sizeBytes: number;
+  isActive: boolean;
+  isArchived: boolean;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  _count?: { paymentRequests: number };
+}) {
+  return {
+    id: qr.id,
+    label: qr.label,
+    mimeType: qr.mimeType,
+    sizeBytes: qr.sizeBytes,
+    isActive: qr.isActive,
+    isArchived: qr.isArchived,
+    archivedAt: qr.archivedAt,
+    createdAt: qr.createdAt,
+    updatedAt: qr.updatedAt,
+    imagePath: `/api/v1/payments/qr/${qr.id}/image`,
+    referencedCount: qr._count?.paymentRequests ?? 0,
+  };
+}
+
+function serializePayment(p: {
+  id: string;
+  clientId: string | null;
+  clientUserIdSnapshot: string;
+  clientDisplayNameSnapshot: string | null;
+  amountInr: Prisma.Decimal;
+  status: "PENDING" | "PAID" | "CANCELLED";
+  qrCodeId: string | null;
+  replacedById: string | null;
+  approvedAt: Date | null;
+  approvedById: string | null;
+  approvedByName: string | null;
+  cancelledAt: Date | null;
+  cancelledById: string | null;
+  cancelledByName: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  client?: {
+    id: string;
+    userId: string;
+    displayName: string | null;
+    avatarId: string | null;
+  } | null;
+  qrCode?: {
+    id: string;
+    label: string;
+    isActive: boolean;
+  } | null;
+}) {
+  return {
+    id: p.id,
+    clientId: p.clientId,
+    clientUserId: p.client?.userId || p.clientUserIdSnapshot,
+    clientDisplayName:
+      p.client?.displayName ||
+      p.clientDisplayNameSnapshot ||
+      p.client?.userId ||
+      p.clientUserIdSnapshot,
+    clientAvatarId: p.client?.avatarId || null,
+    amountInr: p.amountInr.toFixed(2),
+    status: p.status,
+    qrCodeId: p.qrCodeId,
+    qrLabel: p.qrCode?.label || null,
+    replacedById: p.replacedById,
+    approvedAt: p.approvedAt,
+    approvedById: p.approvedById,
+    approvedByName: p.approvedByName,
+    cancelledAt: p.cancelledAt,
+    cancelledById: p.cancelledById,
+    cancelledByName: p.cancelledByName,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+  };
+}
+
+const paymentInclude = {
+  client: {
+    select: {
+      id: true,
+      userId: true,
+      displayName: true,
+      avatarId: true,
+    },
+  },
+  qrCode: {
+    select: {
+      id: true,
+      label: true,
+      isActive: true,
+    },
+  },
+};
+
+function emitPaymentUpdate(
+  req: Request,
+  clientId: string | null,
+  eventType: string,
+  payment: ReturnType<typeof serializePayment>,
+): void {
+  const io = req.app.get("io") as SocketIOServer | undefined;
+  if (!io) return;
+
+  const payload = { eventType, payment };
+  if (clientId) {
+    io.to(userRoom(clientId)).emit(ChatEventEnum.PAYMENT_UPDATED_EVENT, payload);
+  }
+  io.to("admins").emit(ChatEventEnum.PAYMENT_UPDATED_EVENT, payload);
+}
+
+function emitQrUpdate(
+  req: Request,
+  eventType: string,
+  activeQr: ReturnType<typeof serializeQr> | null,
+): void {
+  const io = req.app.get("io") as SocketIOServer | undefined;
+  if (!io) return;
+  io.emit(ChatEventEnum.PAYMENT_QR_UPDATED_EVENT, {
+    eventType,
+    activeQr,
+  });
+}
+
+// ======================= ADMIN QR CODE ENDPOINTS =======================
+
+export const uploadQrCode = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const storage = getStorageProvider();
+  let uploadedKey: string | null = null;
+
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+
+    const file = req.file;
+    if (!file) {
+      throw new ApiError(400, "QR code image file is required.");
+    }
+    if (file.size > MAX_QR_IMAGE_BYTES) {
+      throw new ApiError(413, "QR image exceeds maximum allowed size of 5 MiB.");
+    }
+
+    const validated = validateUploadedFile(file);
+    if (!validated.isSafeImage) {
+      throw new ApiError(
+        400,
+        "Only PNG, JPEG, or WEBP QR code images are allowed.",
+      );
+    }
+
+    const rawLabel =
+      typeof req.body?.label === "string" ? req.body.label.trim() : "";
+    const label = (rawLabel || validated.originalName || "Payment QR").slice(
+      0,
+      120,
+    );
+    const activateImmediately =
+      req.body?.activate === true || req.body?.activate === "true";
+
+    const storageKey = `qr/${crypto.randomUUID()}`;
+    await storage.putObject({
+      key: storageKey,
+      buffer: file.buffer,
+      contentType: validated.mimeType,
+    });
+    uploadedKey = storageKey;
+
+    const created = await prisma.$transaction(
+      async (tx) => {
+        if (activateImmediately) {
+          await tx.paymentQRCode.updateMany({
+            where: { isActive: true },
+            data: { isActive: false },
+          });
+        }
+
+        const qr = await tx.paymentQRCode.create({
+          data: {
+            label,
+            storageKey,
+            storageProvider: storage.providerType,
+            mimeType: validated.mimeType,
+            sizeBytes: validated.sizeBytes,
+            isActive: activateImmediately,
+            isArchived: false,
+            createdById: req.user!.id,
+          },
+          include: {
+            _count: { select: { paymentRequests: true } },
+          },
+        });
+
+        await tx.paymentAuditLog.create({
+          data: {
+            action: "QR_UPLOADED",
+            actorId: req.user!.id,
+            actorUserId: req.user!.userId,
+            qrCodeId: qr.id,
+            details: `Uploaded QR "${qr.label}" (${validated.mimeType}, ${validated.sizeBytes} bytes)${activateImmediately ? " and activated" : ""}`,
+          },
+        });
+
+        if (activateImmediately) {
+          await tx.paymentAuditLog.create({
+            data: {
+              action: "QR_ACTIVATED",
+              actorId: req.user!.id,
+              actorUserId: req.user!.userId,
+              qrCodeId: qr.id,
+              details: `Activated QR "${qr.label}"`,
+            },
+          });
+        }
+
+        return qr;
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    const formatted = serializeQr(created);
+    if (activateImmediately) {
+      emitQrUpdate(req, "QR_ACTIVATED", formatted);
+    }
+
+    res
+      .status(201)
+      .json(new ApiResponse(201, { qrCode: formatted }, "QR code uploaded."));
+  } catch (error) {
+    if (uploadedKey) {
+      await storage.deleteObject(uploadedKey).catch(() => {});
+    }
+    const errCode = (error as { code?: string })?.code;
+    if (errCode === "P2034" || errCode === "P2002") {
+      return next(
+        new ApiError(
+          409,
+          "Concurrent QR activation conflict. Please retry.",
+        ),
+      );
+    }
+    next(error);
+  }
+};
+
+export const listQrCodes = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const qrs = await prisma.paymentQRCode.findMany({
+      orderBy: [{ isActive: "desc" }, { isArchived: "asc" }, { createdAt: "desc" }],
+      include: {
+        _count: { select: { paymentRequests: true } },
+      },
+    });
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        { qrCodes: qrs.map(serializeQr) },
+        "Payment QR codes listed.",
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const activateQrCode = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { qrId } = req.params;
+    assertValidUuid(qrId, "QR ID");
+
+    const updated = await prisma.$transaction(
+      async (tx) => {
+        const target = await tx.paymentQRCode.findUnique({
+          where: { id: qrId },
+        });
+        if (!target) {
+          throw new ApiError(404, "Payment QR code not found.");
+        }
+
+        await tx.paymentQRCode.updateMany({
+          where: { isActive: true, id: { not: qrId } },
+          data: { isActive: false },
+        });
+
+        const qr = await tx.paymentQRCode.update({
+          where: { id: qrId },
+          data: {
+            isActive: true,
+            isArchived: false,
+            archivedAt: null,
+          },
+          include: {
+            _count: { select: { paymentRequests: true } },
+          },
+        });
+
+        await tx.paymentAuditLog.create({
+          data: {
+            action: "QR_ACTIVATED",
+            actorId: req.user!.id,
+            actorUserId: req.user!.userId,
+            qrCodeId: qr.id,
+            details: `Activated QR "${qr.label}"`,
+          },
+        });
+
+        return qr;
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    const formatted = serializeQr(updated);
+    emitQrUpdate(req, "QR_ACTIVATED", formatted);
+
+    res
+      .status(200)
+      .json(new ApiResponse(200, { qrCode: formatted }, "QR code activated."));
+  } catch (error) {
+    const errCode = (error as { code?: string })?.code;
+    if (errCode === "P2034" || errCode === "P2002") {
+      return next(
+        new ApiError(409, "Concurrent QR activation conflict. Please retry."),
+      );
+    }
+    next(error);
+  }
+};
+
+export const deactivateQrCode = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { qrId } = req.params;
+    assertValidUuid(qrId, "QR ID");
+
+    const confirmNoActiveQr =
+      req.body?.confirmNoActiveQr === true ||
+      req.body?.confirmNoActiveQr === "true";
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const target = await tx.paymentQRCode.findUnique({ where: { id: qrId } });
+      if (!target) {
+        throw new ApiError(404, "Payment QR code not found.");
+      }
+
+      if (target.isActive && !confirmNoActiveQr) {
+        throw new ApiError(
+          400,
+          "Explicit confirmation is required to deactivate the active QR code without selecting a replacement.",
+        );
+      }
+
+      const qr = await tx.paymentQRCode.update({
+        where: { id: qrId },
+        data: { isActive: false },
+        include: {
+          _count: { select: { paymentRequests: true } },
+        },
+      });
+
+      await tx.paymentAuditLog.create({
+        data: {
+          action: "QR_DEACTIVATED",
+          actorId: req.user!.id,
+          actorUserId: req.user!.userId,
+          qrCodeId: qr.id,
+          details: `Deactivated QR "${qr.label}"`,
+        },
+      });
+
+      return qr;
+    });
+
+    const formatted = serializeQr(updated);
+    emitQrUpdate(req, "QR_DEACTIVATED", null);
+
+    res
+      .status(200)
+      .json(new ApiResponse(200, { qrCode: formatted }, "QR code deactivated."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const archiveQrCode = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { qrId } = req.params;
+    assertValidUuid(qrId, "QR ID");
+
+    const confirmNoActiveQr =
+      req.body?.confirmNoActiveQr === true ||
+      req.body?.confirmNoActiveQr === "true";
+
+    const result = await prisma.$transaction(async (tx) => {
+      const target = await tx.paymentQRCode.findUnique({ where: { id: qrId } });
+      if (!target) {
+        throw new ApiError(404, "Payment QR code not found.");
+      }
+
+      if (target.isActive && !confirmNoActiveQr) {
+        throw new ApiError(
+          400,
+          "Explicit confirmation is required to archive the active QR code.",
+        );
+      }
+
+      const qr = await tx.paymentQRCode.update({
+        where: { id: qrId },
+        data: {
+          isActive: false,
+          isArchived: true,
+          archivedAt: target.archivedAt || new Date(),
+        },
+        include: {
+          _count: { select: { paymentRequests: true } },
+        },
+      });
+
+      await tx.paymentAuditLog.create({
+        data: {
+          action: "QR_ARCHIVED",
+          actorId: req.user!.id,
+          actorUserId: req.user!.userId,
+          qrCodeId: qr.id,
+          details: `Archived QR "${qr.label}"`,
+        },
+      });
+
+      return { qr, wasActive: target.isActive };
+    });
+
+    const formatted = serializeQr(result.qr);
+    if (result.wasActive) {
+      emitQrUpdate(req, "QR_ARCHIVED", null);
+    }
+
+    res
+      .status(200)
+      .json(new ApiResponse(200, { qrCode: formatted }, "QR code archived."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteQrCode = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { qrId } = req.params;
+    assertValidUuid(qrId, "QR ID");
+
+    const target = await prisma.paymentQRCode.findUnique({
+      where: { id: qrId },
+      include: {
+        _count: { select: { paymentRequests: true } },
+      },
+    });
+
+    if (!target) {
+      throw new ApiError(404, "Payment QR code not found.");
+    }
+
+    if (target.isActive) {
+      throw new ApiError(
+        409,
+        "Cannot delete the active QR code. Activate another QR or deactivate it first.",
+      );
+    }
+
+    if (target._count.paymentRequests > 0) {
+      throw new ApiError(
+        409,
+        "This QR code is referenced by historical or active payment requests and cannot be deleted. Archive it instead.",
+      );
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.paymentAuditLog.create({
+        data: {
+          action: "QR_DELETED",
+          actorId: req.user!.id,
+          actorUserId: req.user!.userId,
+          details: `Deleted unused QR "${target.label}" (${target.id})`,
+        },
+      });
+      await tx.paymentQRCode.delete({ where: { id: qrId } });
+    });
+
+    await getStorageProvider(target.storageProvider)
+      .deleteObject(target.storageKey)
+      .catch((err) => {
+        console.error("Failed to delete QR storage object:", {
+          storageKey: target.storageKey,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+
+    res
+      .status(200)
+      .json(new ApiResponse(200, { id: qrId }, "QR code deleted."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ======================= ADMIN PAYMENT REQUESTS & HISTORY =======================
+
+export const assignPayment = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+
+    const clientId =
+      typeof req.body?.clientId === "string" ? req.body.clientId.trim() : "";
+    assertValidUuid(clientId, "client ID");
+
+    const normalizedAmount = parseInrAmount(req.body?.amount);
+
+    const client = await prisma.user.findUnique({
+      where: { id: clientId },
+      select: { id: true, userId: true, displayName: true, role: true, status: true },
+    });
+
+    if (!client || client.role !== "CLIENT") {
+      throw new ApiError(404, "Client account not found.");
+    }
+    if (client.status !== "ACTIVE") {
+      throw new ApiError(400, "Cannot assign a payment to a suspended client.");
+    }
+
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const activeQr = await tx.paymentQRCode.findFirst({
+          where: { isActive: true, isArchived: false },
+          select: { id: true },
+        });
+
+        const existingPending = await tx.paymentRequest.findFirst({
+          where: { clientId, status: "PENDING" },
+        });
+
+        let replacedOldId: string | null = null;
+        if (existingPending) {
+          replacedOldId = existingPending.id;
+          // Must clear PENDING status BEFORE inserting the replacement row so
+          // the DB partial unique index (one PENDING per client) holds at all times.
+          await tx.paymentRequest.update({
+            where: { id: existingPending.id },
+            data: {
+              status: "CANCELLED",
+              cancelledAt: new Date(),
+              cancelledById: req.user!.id,
+              cancelledByName: req.user!.displayName || req.user!.userId,
+            },
+          });
+        }
+
+        const created = await tx.paymentRequest.create({
+          data: {
+            clientId,
+            clientUserIdSnapshot: client.userId,
+            clientDisplayNameSnapshot: client.displayName || client.userId,
+            amountInr: new Prisma.Decimal(normalizedAmount),
+            status: "PENDING",
+            qrCodeId: activeQr?.id || null,
+            createdById: req.user!.id,
+          },
+          include: paymentInclude,
+        });
+
+        if (existingPending) {
+          await tx.paymentRequest.update({
+            where: { id: existingPending.id },
+            data: {
+              replacedById: created.id,
+            },
+          });
+
+          await tx.paymentAuditLog.create({
+            data: {
+              action: "PAYMENT_REPLACED",
+              actorId: req.user!.id,
+              actorUserId: req.user!.userId,
+              targetUserId: clientId,
+              paymentRequestId: created.id,
+              amountInr: created.amountInr,
+              details: `Replaced pending ₹${existingPending.amountInr.toFixed(2)} (${existingPending.id}) with ₹${created.amountInr.toFixed(2)}`,
+            },
+          });
+        } else {
+          await tx.paymentAuditLog.create({
+            data: {
+              action: "PAYMENT_ASSIGNED",
+              actorId: req.user!.id,
+              actorUserId: req.user!.userId,
+              targetUserId: clientId,
+              paymentRequestId: created.id,
+              amountInr: created.amountInr,
+              details: `Assigned payment of ₹${created.amountInr.toFixed(2)} to ${client.userId}`,
+            },
+          });
+        }
+
+        return { created, replacedOldId };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    const formatted = serializePayment(result.created);
+    emitPaymentUpdate(
+      req,
+      clientId,
+      result.replacedOldId ? "PAYMENT_REPLACED" : "PAYMENT_ASSIGNED",
+      formatted,
+    );
+
+    res.status(201).json(
+      new ApiResponse(
+        201,
+        {
+          payment: formatted,
+          replacedPaymentId: result.replacedOldId,
+        },
+        result.replacedOldId
+          ? "Payment request updated (previous unpaid request archived as cancelled)."
+          : "Payment request assigned.",
+      ),
+    );
+  } catch (error) {
+    const errCode = (error as { code?: string })?.code;
+    if (errCode === "P2034" || errCode === "P2002") {
+      return next(
+        new ApiError(
+          409,
+          "Concurrent payment assignment conflict for this client. Please retry.",
+        ),
+      );
+    }
+    next(error);
+  }
+};
+
+export const approvePayment = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { paymentId } = req.params;
+    assertValidUuid(paymentId, "payment ID");
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.paymentRequest.findUnique({
+        where: { id: paymentId },
+      });
+      if (!existing) {
+        throw new ApiError(404, "Payment request not found.");
+      }
+      if (existing.status !== "PENDING") {
+        throw new ApiError(
+          409,
+          `Only PENDING payments can be approved (current status: ${existing.status}).`,
+        );
+      }
+
+      const approverName = req.user!.displayName || req.user!.userId;
+      const paid = await tx.paymentRequest.update({
+        where: { id: paymentId },
+        data: {
+          status: "PAID",
+          approvedAt: new Date(),
+          approvedById: req.user!.id,
+          approvedByName: approverName,
+        },
+        include: paymentInclude,
+      });
+
+      await tx.paymentAuditLog.create({
+        data: {
+          action: "PAYMENT_APPROVED",
+          actorId: req.user!.id,
+          actorUserId: req.user!.userId,
+          targetUserId: paid.clientId,
+          paymentRequestId: paid.id,
+          amountInr: paid.amountInr,
+          details: `Approved payment of ₹${paid.amountInr.toFixed(2)} for ${paid.clientUserIdSnapshot}`,
+        },
+      });
+
+      return paid;
+    });
+
+    const formatted = serializePayment(updated);
+    emitPaymentUpdate(req, updated.clientId, "PAYMENT_APPROVED", formatted);
+
+    res
+      .status(200)
+      .json(new ApiResponse(200, { payment: formatted }, "Payment approved."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const cancelPayment = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { paymentId } = req.params;
+    assertValidUuid(paymentId, "payment ID");
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.paymentRequest.findUnique({
+        where: { id: paymentId },
+      });
+      if (!existing) {
+        throw new ApiError(404, "Payment request not found.");
+      }
+      if (existing.status !== "PENDING") {
+        throw new ApiError(
+          409,
+          `Only PENDING payments can be cancelled (current status: ${existing.status}).`,
+        );
+      }
+
+      const cancellerName = req.user!.displayName || req.user!.userId;
+      const cancelled = await tx.paymentRequest.update({
+        where: { id: paymentId },
+        data: {
+          status: "CANCELLED",
+          cancelledAt: new Date(),
+          cancelledById: req.user!.id,
+          cancelledByName: cancellerName,
+        },
+        include: paymentInclude,
+      });
+
+      await tx.paymentAuditLog.create({
+        data: {
+          action: "PAYMENT_CANCELLED",
+          actorId: req.user!.id,
+          actorUserId: req.user!.userId,
+          targetUserId: cancelled.clientId,
+          paymentRequestId: cancelled.id,
+          amountInr: cancelled.amountInr,
+          details: `Cancelled payment of ₹${cancelled.amountInr.toFixed(2)} for ${cancelled.clientUserIdSnapshot}`,
+        },
+      });
+
+      return cancelled;
+    });
+
+    const formatted = serializePayment(updated);
+    emitPaymentUpdate(req, updated.clientId, "PAYMENT_CANCELLED", formatted);
+
+    res
+      .status(200)
+      .json(new ApiResponse(200, { payment: formatted }, "Payment cancelled."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const correctApprovedPayment = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { paymentId } = req.params;
+    assertValidUuid(paymentId, "payment ID");
+
+    const reason =
+      typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (reason.length < 3 || reason.length > 400) {
+      throw new ApiError(
+        400,
+        "A correction reason (3-400 characters) is required.",
+      );
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.paymentRequest.findUnique({
+        where: { id: paymentId },
+      });
+      if (!existing) {
+        throw new ApiError(404, "Payment request not found.");
+      }
+      if (existing.status !== "PAID") {
+        throw new ApiError(
+          409,
+          "Only PAID records can undergo erroneous-approval correction.",
+        );
+      }
+
+      // Preserve original approvedAt & approvedById/Name permanently for audit!
+      const actorName = req.user!.displayName || req.user!.userId;
+      const corrected = await tx.paymentRequest.update({
+        where: { id: paymentId },
+        data: {
+          status: "CANCELLED",
+          cancelledAt: new Date(),
+          cancelledById: req.user!.id,
+          cancelledByName: actorName,
+        },
+        include: paymentInclude,
+      });
+
+      await tx.paymentAuditLog.create({
+        data: {
+          action: "PAYMENT_CORRECTED",
+          actorId: req.user!.id,
+          actorUserId: req.user!.userId,
+          targetUserId: corrected.clientId,
+          paymentRequestId: corrected.id,
+          amountInr: corrected.amountInr,
+          details: `Corrected erroneous approval (original approval preserved): ${reason}`.slice(
+            0,
+            500,
+          ),
+        },
+      });
+
+      return corrected;
+    });
+
+    const formatted = serializePayment(updated);
+    emitPaymentUpdate(req, updated.clientId, "PAYMENT_CORRECTED", formatted);
+
+    res
+      .status(200)
+      .json(
+        new ApiResponse(
+          200,
+          { payment: formatted },
+          "Erroneous approval corrected and logged.",
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listAdminPayments = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const rawStatus =
+      typeof req.query.status === "string"
+        ? req.query.status.trim().toUpperCase()
+        : "ALL";
+    const validStatus =
+      rawStatus === "PENDING" ||
+      rawStatus === "PAID" ||
+      rawStatus === "CANCELLED"
+        ? rawStatus
+        : undefined;
+
+    const search =
+      typeof req.query.search === "string" ? req.query.search.trim() : "";
+
+    const fromDateRaw =
+      typeof req.query.fromDate === "string" ? req.query.fromDate.trim() : "";
+    const toDateRaw =
+      typeof req.query.toDate === "string" ? req.query.toDate.trim() : "";
+
+    const createdAtFilter: { gte?: Date; lte?: Date } = {};
+    if (fromDateRaw) {
+      const from = new Date(fromDateRaw);
+      if (!Number.isNaN(from.getTime())) {
+        createdAtFilter.gte = from;
+      }
+    }
+    if (toDateRaw) {
+      const to = new Date(toDateRaw);
+      if (!Number.isNaN(to.getTime())) {
+        // Include entire end date when passed YYYY-MM-DD
+        if (/^\d{4}-\d{2}-\d{2}$/.test(toDateRaw)) {
+          to.setUTCHours(23, 59, 59, 999);
+        }
+        createdAtFilter.lte = to;
+      }
+    }
+
+    const where: Prisma.PaymentRequestWhereInput = {
+      ...(validStatus ? { status: validStatus } : {}),
+      ...(Object.keys(createdAtFilter).length > 0
+        ? { createdAt: createdAtFilter }
+        : {}),
+      ...(search
+        ? {
+            OR: [
+              { clientUserIdSnapshot: { contains: search, mode: "insensitive" } },
+              {
+                clientDisplayNameSnapshot: {
+                  contains: search,
+                  mode: "insensitive",
+                },
+              },
+              {
+                client: {
+                  is: {
+                    OR: [
+                      { userId: { contains: search, mode: "insensitive" } },
+                      {
+                        displayName: { contains: search, mode: "insensitive" },
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          }
+        : {}),
+    };
+
+    const payments = await prisma.paymentRequest.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }],
+      skip,
+      take: limit,
+      include: paymentInclude,
+    });
+    const total = await prisma.paymentRequest.count({ where });
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          payments: payments.map(serializePayment),
+          pagination: {
+            page,
+            limit,
+            total,
+            hasMore: skip + payments.length < total,
+          },
+        },
+        "Payment records retrieved.",
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listPaymentAuditLogs = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const logs = await prisma.paymentAuditLog.findMany({
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: limit,
+    });
+    const total = await prisma.paymentAuditLog.count();
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          logs: logs.map((l) => ({
+            id: l.id,
+            action: l.action,
+            actorId: l.actorId,
+            actorUserId: l.actorUserId,
+            targetUserId: l.targetUserId,
+            qrCodeId: l.qrCodeId,
+            paymentRequestId: l.paymentRequestId,
+            amountInr: l.amountInr ? l.amountInr.toFixed(2) : null,
+            details: l.details,
+            createdAt: l.createdAt,
+          })),
+          pagination: {
+            page,
+            limit,
+            total,
+            hasMore: skip + logs.length < total,
+          },
+        },
+        "Payment audit logs retrieved.",
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ======================= CLIENT / AUTHENTICATED ENDPOINTS =======================
+
+export const getActiveQr = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const active = await prisma.paymentQRCode.findFirst({
+      where: { isActive: true, isArchived: false },
+    });
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        { qrCode: active ? serializeQr(active) : null },
+        active ? "Active payment QR retrieved." : "No active payment QR set.",
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getQrImage = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { qrId } = req.params;
+    assertValidUuid(qrId, "QR ID");
+
+    const qr = await prisma.paymentQRCode.findUnique({
+      where: { id: qrId },
+    });
+    if (!qr) {
+      throw new ApiError(404, "Payment QR code not found.");
+    }
+
+    // Clients may only access the currently active, non-archived QR code
+    if (req.user.role !== "ADMIN" && (!qr.isActive || qr.isArchived)) {
+      throw new ApiError(403, "Access denied to inactive or archived QR code.");
+    }
+
+    const storage = getStorageProvider(qr.storageProvider);
+    const stream = await storage.getObjectStream(qr.storageKey);
+    const safeName = sanitizeFilename(qr.label);
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Content-Type", qr.mimeType);
+    res.setHeader("Content-Length", String(qr.sizeBytes));
+    res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
+
+    stream.on("error", (err) => {
+      console.error("QR stream error:", err);
+      if (!res.headersSent) {
+        next(new ApiError(404, "Stored QR image could not be read."));
+      } else {
+        res.destroy();
+      }
+    });
+
+    stream.pipe(res);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getMyPaymentSummary = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const userId = req.user.id;
+
+    const activeQr = await prisma.paymentQRCode.findFirst({
+      where: { isActive: true, isArchived: false },
+    });
+
+    const activeRequest = await prisma.paymentRequest.findFirst({
+      where: { clientId: userId, status: "PENDING" },
+      include: paymentInclude,
+    });
+
+    const latestRequest =
+      activeRequest ||
+      (await prisma.paymentRequest.findFirst({
+        where: { clientId: userId },
+        orderBy: { createdAt: "desc" },
+        include: paymentInclude,
+      }));
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          activeQr: activeQr ? serializeQr(activeQr) : null,
+          activeRequest: activeRequest ? serializePayment(activeRequest) : null,
+          latestRequest: latestRequest ? serializePayment(latestRequest) : null,
+        },
+        "Client payment summary retrieved.",
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getMyPaymentHistory = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const userId = req.user.id;
+
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.PaymentRequestWhereInput = { clientId: userId };
+
+    const history = await prisma.paymentRequest.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: limit,
+      include: paymentInclude,
+    });
+    const total = await prisma.paymentRequest.count({ where });
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          payments: history.map(serializePayment),
+          pagination: {
+            page,
+            limit,
+            total,
+            hasMore: skip + history.length < total,
+          },
+        },
+        "Client payment history retrieved.",
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};

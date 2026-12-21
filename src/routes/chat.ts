@@ -1,58 +1,50 @@
 import { Router } from "express";
-import { authenticate } from "../middleware/auth";
+import { authenticate, requireAdmin } from "../middleware/auth";
 import { chatCreationRateLimiter } from "../middleware/rateLimit";
-import { getAllChats } from "../controllers/chat/general";
 import {
-  createOrGetAOneOnOneChat,
-  deleteChatForMe,
-  deleteOneOnOneChat,
-  getChatById,
-} from "../controllers/chat/one-on-one";
-import {
-  addNewParticipantInGroupChat,
-  createAGroupChat,
-  deleteGroupChat,
-  getGroupChatDetails,
-  leaveGroupChat,
-  removeParticipantFromGroupChat,
-  updateGroupChat,
-} from "../controllers/chat/group";
-import { pinMessage, unpinMessage } from "../controllers/chat/pin";
+  addGroupMembers,
+  createGroupConversation,
+  deleteConversation,
+  deleteConversationForMe,
+  getConversationById,
+  getOrCreateDirectConversation,
+  listConversations,
+  removeGroupMember,
+  updateGroupConversation,
+} from "../controllers/chat/pgChatController";
 
 const router = Router();
 
-router
-  .route("/")
-  .get(authenticate, getAllChats)
-  .post(chatCreationRateLimiter, authenticate, createOrGetAOneOnOneChat);
-router
-  .route("/chat/:chatId")
-  .get(authenticate, getChatById)
-  .delete(authenticate, deleteOneOnOneChat);
+router.use(authenticate);
 
-router.route("/:chatId/me").delete(authenticate, deleteChatForMe);
-router
-  .route("/group")
-  .post(chatCreationRateLimiter, authenticate, createAGroupChat);
+// List conversations (all for ADMIN; only member conversations for CLIENT)
+router.get("/", listConversations);
 
-router
-  .route("/group/:chatId")
-  .get(authenticate, getGroupChatDetails)
-  .patch(chatCreationRateLimiter, authenticate, updateGroupChat)
-  .delete(authenticate, deleteGroupChat);
+// Direct 1-on-1 conversation (ADMIN <-> CLIENT only)
+router.post("/", chatCreationRateLimiter, getOrCreateDirectConversation);
+router.post("/direct", chatCreationRateLimiter, getOrCreateDirectConversation);
 
-router
-  .route("/group/:chatId/participants")
-  .post(chatCreationRateLimiter, authenticate, addNewParticipantInGroupChat);
-router
-  .route("/group/:chatId/participants/:userId")
-  .delete(authenticate, removeParticipantFromGroupChat);
+// Admin-only group management
+router.post(
+  "/group",
+  requireAdmin,
+  chatCreationRateLimiter,
+  createGroupConversation,
+);
+router.patch("/group/:chatId", requireAdmin, updateGroupConversation);
+router.post("/group/:chatId/members", requireAdmin, addGroupMembers);
+router.delete(
+  "/group/:chatId/members/:userId",
+  requireAdmin,
+  removeGroupMember,
+);
 
-router.route("/group/:chatId/leave").delete(authenticate, leaveGroupChat);
-
-router
-  .route("/:chatId/pin/:messageId")
-  .post(authenticate, pinMessage)
-  .delete(authenticate, unpinMessage);
+// Single conversation details, per-user delete, & admin-only global deletion
+router.get("/chat/:chatId", getConversationById);
+router.delete("/:chatId/me", deleteConversationForMe);
+router.delete("/chat/:chatId", requireAdmin, deleteConversation);
+router.delete("/group/:chatId", requireAdmin, deleteConversation);
+router.delete("/:chatId", requireAdmin, deleteConversation);
+router.get("/:chatId", getConversationById);
 
 export default router;

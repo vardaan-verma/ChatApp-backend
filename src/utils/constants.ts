@@ -26,6 +26,7 @@ export const ChatEventEnum = Object.freeze({
   MESSAGE_REACTION_EVENT: "messageReaction",
   MESSAGE_EDITED_EVENT: "messageEdited",
   MESSAGE_READ_EVENT: "messageRead", // If you implement read receipts
+  MESSAGE_DELIVERED_EVENT: "messageDelivered",
 
   // Chat Meta Events
   NEW_CHAT_EVENT: "newChat", // A new chat is created
@@ -33,4 +34,8 @@ export const ChatEventEnum = Object.freeze({
   CHAT_UPDATED_EVENT: "chatUpdated", // Chat details (e.g., name, image) updated
   REMOVED_FROM_CHAT: "removedFromChat", // User removed from a chat by another
   UPDATE_GROUP_NAME_EVENT: "updateGroupName", // Specific event for group name change
+
+  // Payment Events
+  PAYMENT_UPDATED_EVENT: "paymentUpdated",
+  PAYMENT_QR_UPDATED_EVENT: "paymentQrUpdated",
 });

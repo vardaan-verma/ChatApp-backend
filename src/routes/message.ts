@@ -1,43 +1,32 @@
 import { Router } from "express";
 import { authenticate } from "../middleware/auth";
 import {
-  messageRateLimiter,
   fileUploadRateLimiter,
+  messageRateLimiter,
 } from "../middleware/rateLimit";
+import { optionalAttachmentUpload } from "../middleware/upload";
 import {
   deleteMessage,
   deleteMessageForMe,
-  editMessage,
-  getAllMessages,
+  getMessages,
   markMessagesAsRead,
   sendMessage,
-  updateReaction,
-} from "../controllers/message/operations";
+} from "../controllers/message/pgMessageController";
 
 const router = Router();
 
-router
-  .route("/:chatId")
-  .get(messageRateLimiter, authenticate, getAllMessages)
-  .post(messageRateLimiter, fileUploadRateLimiter, authenticate, sendMessage);
+router.use(authenticate);
 
-router
-  .route("/:chatId/:messageId")
-  .delete(messageRateLimiter, authenticate, deleteMessage);
-router
-  .route("/:chatId/:messageId/me")
-  .delete(messageRateLimiter, authenticate, deleteMessageForMe);
-
-router
-  .route("/:chatId/:messageId/edit")
-  .patch(messageRateLimiter, authenticate, editMessage);
-
-router
-  .route("/:chatId/read")
-  .post(messageRateLimiter, authenticate, markMessagesAsRead);
-
-router
-  .route("/:chatId/:messageId/reaction")
-  .patch(messageRateLimiter, authenticate, updateReaction);
+router.get("/:chatId", messageRateLimiter, getMessages);
+router.post(
+  "/:chatId",
+  messageRateLimiter,
+  fileUploadRateLimiter,
+  optionalAttachmentUpload,
+  sendMessage,
+);
+router.post("/:chatId/read", messageRateLimiter, markMessagesAsRead);
+router.delete("/:chatId/:messageId/me", messageRateLimiter, deleteMessageForMe);
+router.delete("/:chatId/:messageId", messageRateLimiter, deleteMessage);
 
 export default router;

@@ -2,6 +2,7 @@ import type { Server } from "socket.io";
 import authSocket from "../middleware/authSocket";
 import type { CustomSocket } from "../types/Socket";
 import { ChatEventEnum } from "../utils/constants";
+import { socketLogger } from "../utils/socketLogger";
 import {
   ConnectionHandlers,
   OnlineStatusHandlers,
@@ -9,32 +10,62 @@ import {
   ChatRoomHandlers,
 } from "./features";
 
-const onlineUserIds = new Map<string, string>();
+const onlineSocketsByUser = new Map<string, Set<string>>();
+const adminIds = new Set<string>();
 
 const initializeSocketIO = (io: Server) => {
   io.use(authSocket);
 
   io.engine.on("connection_error", (err) => {
-    console.error("Socket connection error:", err);
+    socketLogger.error("socket_engine_connection_error", {
+      code: err.code,
+      message: err.message,
+    });
   });
 
   io.on("connection", async (socket: CustomSocket) => {
     try {
       if (!socket.user) {
-        console.error("Unauthorized socket connection attempt, disconnecting.");
         return socket.disconnect(true);
       }
 
-      OnlineStatusHandlers.setupOnlineStatusHandlers(socket, onlineUserIds);
+      socketLogger.info("socket_connected", {
+        socketId: socket.id,
+        userId: socket.user.id,
+        role: socket.user.role,
+        transport: socket.conn.transport.name,
+      });
+
+      OnlineStatusHandlers.setupOnlineStatusHandlers(
+        socket,
+        onlineSocketsByUser,
+        adminIds,
+      );
       ConnectionHandlers.setupConnectionHandlers(socket);
       TypingHandlers.setupTypingHandlers(socket);
       ChatRoomHandlers.setupChatRoomHandlers(socket);
-      socket.on("disconnect", () => {
-        ConnectionHandlers.handleSocketDisconnection(socket, onlineUserIds);
-        OnlineStatusHandlers.handleUserDisconnection(socket, onlineUserIds);
+
+      socket.emit(ChatEventEnum.CONNECTED_EVENT, {
+        userId: socket.user.id,
+      });
+
+      socket.on("disconnect", (reason: string) => {
+        socketLogger.info("socket_disconnected", {
+          socketId: socket.id,
+          userId: socket.user?.id,
+          reason,
+        });
+        OnlineStatusHandlers.handleUserDisconnection(
+          socket,
+          onlineSocketsByUser,
+        );
       });
     } catch (error) {
-      console.error("Socket connection error:", error);
+      socketLogger.error("socket_setup_error", {
+        socketId: socket.id,
+        userId: socket.user?.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
       socket.emit(
         ChatEventEnum.SOCKET_ERROR_EVENT,
         (error as Error)?.message || "An error occurred during connection.",
@@ -43,30 +74,25 @@ const initializeSocketIO = (io: Server) => {
   });
 };
 
-interface EmitSocketEventRequest {
-  app: {
-    get: (key: string) => Server | undefined;
-  };
-}
+const isAnyOtherUserOnline = (
+  memberUserIds: string[],
+  excludeUserId: string,
+): boolean => {
+  return memberUserIds.some(
+    (uid) => uid !== excludeUserId && (onlineSocketsByUser.get(uid)?.size ?? 0) > 0,
+  );
+};
+
 const emitSocketEvent = <T>(
-  req: EmitSocketEventRequest,
+  req: { app: { get: (key: string) => Server | undefined } },
   roomId: string,
   event: string,
   payload: T,
 ): void => {
-  try {
-    if (!roomId) {
-      throw new Error("Room ID is required to emit socket event");
-    }
-    const io = req.app.get("io");
-    if (!io) {
-      throw new Error("Socket.io instance not found");
-    }
-    console.log(`Emitting event "${event}" to room "${roomId}":`);
+  const io = req.app.get("io");
+  if (io && roomId) {
     io.to(roomId).emit(event, payload);
-  } catch (error) {
-    console.error("Error emitting socket event:", error);
   }
 };
 
-export { initializeSocketIO, emitSocketEvent };
+export { initializeSocketIO, emitSocketEvent, isAnyOtherUserOnline };

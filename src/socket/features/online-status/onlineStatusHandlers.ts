@@ -1,37 +1,82 @@
 import type { CustomSocket } from "../../../types/Socket";
 import { ChatEventEnum } from "../../../utils/constants";
+import { userRoom } from "../../../utils/conversationAuth";
 
 export class OnlineStatusHandlers {
   static setupOnlineStatusHandlers(
     socket: CustomSocket,
-    onlineUserIds: Map<string, string>,
-  ) {
-    const userId = socket.user?.id;
-    if (!userId) return;
-    socket.join(userId);
-    console.log(`User ${userId} connected and joined room ${userId}`);
+    onlineSocketsByUser: Map<string, Set<string>>,
+    adminIds: Set<string>,
+  ): void {
+    if (!socket.user) return;
+    const { id, role } = socket.user;
 
-    const currentOnlineUserIds = Array.from(onlineUserIds.keys());
-    socket.emit(ChatEventEnum.ONLINE_USERS_LIST_EVENT, {
-      onlineUserIds: currentOnlineUserIds,
+    void socket.join(userRoom(id));
+
+    if (role === "ADMIN") {
+      adminIds.add(id);
+      void socket.join("admins");
+    }
+
+    let sockets = onlineSocketsByUser.get(id);
+    const wasOffline = !sockets || sockets.size === 0;
+    if (!sockets) {
+      sockets = new Set<string>();
+      onlineSocketsByUser.set(id, sockets);
+    }
+    sockets.add(socket.id);
+
+    const emitPresenceList = () => {
+      // Privacy: ADMIN receives all online user IDs; CLIENT only sees online ADMIN IDs
+      const onlineUserIds =
+        role === "ADMIN"
+          ? Array.from(onlineSocketsByUser.keys())
+          : Array.from(adminIds).filter((aid) =>
+              onlineSocketsByUser.has(aid),
+            );
+      socket.emit(ChatEventEnum.ONLINE_USERS_LIST_EVENT, { onlineUserIds });
+    };
+
+    emitPresenceList();
+
+    socket.on(ChatEventEnum.USER_ONLINE_EVENT, () => {
+      emitPresenceList();
     });
 
-    socket.on(ChatEventEnum.USER_ONLINE_EVENT, async () => {
-      onlineUserIds.set(userId, socket.id);
-      console.log(`User ${userId} is online.`);
-      socket.broadcast.emit(ChatEventEnum.USER_IS_ONLINE_EVENT, { userId });
-    });
+    if (wasOffline) {
+      if (role === "ADMIN") {
+        socket.broadcast.emit(ChatEventEnum.USER_IS_ONLINE_EVENT, {
+          userId: id,
+        });
+      } else {
+        socket.to("admins").emit(ChatEventEnum.USER_IS_ONLINE_EVENT, {
+          userId: id,
+        });
+      }
+    }
   }
 
   static handleUserDisconnection(
     socket: CustomSocket,
-    onlineUserIds: Map<string, string>,
-  ) {
-    const userId = socket.user?.id;
-    if (!userId) return;
+    onlineSocketsByUser: Map<string, Set<string>>,
+  ): void {
+    if (!socket.user) return;
+    const { id, role } = socket.user;
+    const sockets = onlineSocketsByUser.get(id);
+    if (!sockets) return;
 
-    onlineUserIds.delete(userId);
-    socket.broadcast.emit(ChatEventEnum.USER_IS_OFFLINE_EVENT, { userId });
-    console.log(`User ${userId} went offline.`);
+    sockets.delete(socket.id);
+    if (sockets.size === 0) {
+      onlineSocketsByUser.delete(id);
+      if (role === "ADMIN") {
+        socket.broadcast.emit(ChatEventEnum.USER_IS_OFFLINE_EVENT, {
+          userId: id,
+        });
+      } else {
+        socket.to("admins").emit(ChatEventEnum.USER_IS_OFFLINE_EVENT, {
+          userId: id,
+        });
+      }
+    }
   }
 }

@@ -1,40 +1,63 @@
 import type { ExtendedError } from "socket.io/dist/namespace";
 import type { CustomSocket } from "../types/Socket";
-import ApiError from "../utils/ApiError";
-import { validateUser } from "../utils/userHelper";
-import { verifyJWT } from "../utils/jwt";
+import {
+  SESSION_COOKIE_NAME,
+  validateSessionToken,
+} from "../utils/session";
+import { socketLogger } from "../utils/socketLogger";
+
+function parseCookieHeader(
+  cookieHeader: string | undefined,
+): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader) return cookies;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = decodeURIComponent(part.slice(idx + 1).trim());
+    if (key) cookies[key] = val;
+  }
+  return cookies;
+}
 
 export default async (
   socket: CustomSocket,
   next: (err?: ExtendedError) => void,
 ) => {
   try {
-    const token = socket.handshake.auth.token;
-    if (!token) {
-      return next(
-        new ApiError(400, "Authentication required token is missing."),
-      );
+    const cookies = parseCookieHeader(socket.handshake.headers.cookie);
+    const rawToken = cookies[SESSION_COOKIE_NAME];
+
+    if (!rawToken) {
+      socketLogger.warn("socket_auth_failed", {
+        socketId: socket.id,
+        reason: "missing_session_cookie",
+        ip: socket.handshake.address,
+      });
+      return next(new Error("Authentication required."));
     }
 
-    const accessTokenSecret = process.env.JWT_SECRET;
-    if (!accessTokenSecret) {
-      throw new ApiError(500, "Access token secret not configured");
+    const validated = await validateSessionToken(rawToken);
+    if (!validated) {
+      socketLogger.warn("socket_auth_failed", {
+        socketId: socket.id,
+        reason: "invalid_or_expired_session",
+        ip: socket.handshake.address,
+      });
+      return next(new Error("Invalid or expired session."));
     }
 
-    const decoded = await verifyJWT(token);
-
-    if (!decoded) {
-      return next(new ApiError(400, "Invalid token"));
-    }
-    const isValid = await validateUser([decoded.id]);
-    if (!isValid) return next(new ApiError(403, "Invalid user"));
-
-    socket.user = decoded;
+    socket.user = {
+      ...validated.user,
+      sessionId: validated.sessionId,
+    };
     next();
   } catch (error) {
-    console.error("Socket authentication error:", error);
-    next(
-      new ApiError(500, "Internal server error during socket authentication"),
-    );
+    socketLogger.error("socket_auth_error", {
+      socketId: socket.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    next(new Error("Internal server error during socket authentication."));
   }
 };

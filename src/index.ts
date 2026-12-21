@@ -1,3 +1,4 @@
+import "./config/env";
 import express from "express";
 import http from "http";
 import { Server } from "socket.io";
@@ -5,50 +6,60 @@ import cors from "cors";
 import rateLimit from "express-rate-limit";
 import requestIp from "request-ip";
 import cookieParser from "cookie-parser";
-import dotenv from "dotenv";
 import morgan from "morgan";
 import compression from "compression";
-import session from "express-session";
-
-dotenv.config();
+import { corsOriginValidator, getConfiguredOrigins } from "./config/cors";
+import { socketLogger } from "./utils/socketLogger";
 
 const app = express();
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader(
+    "Permissions-Policy",
+    "camera=(self), microphone=(), geolocation=()",
+  );
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader(
+      "Strict-Transport-Security",
+      "max-age=31536000; includeSubDomains",
+    );
+  }
+  next();
+});
+
 const httpServer = http.createServer(app);
 
 app.use(compression());
 
 const morganFormat = process.env.NODE_ENV === "production" ? "combined" : "dev";
 app.use(morgan(morganFormat));
-const sessionSecret = process.env.SESSION_SECRET;
-if (!sessionSecret) {
-  console.error("SESSION_SECRET is not set in environment variables");
-  process.exit(1);
-}
 
-const CLIENT_URL = process.env.CLIENT_URL || "*";
-const allowedOrigins =
-  CLIENT_URL === "*" ? "*" : CLIENT_URL.split(",").map((url) => url.trim());
-console.log("Allowed Origins:", allowedOrigins);
+const configuredOrigins = getConfiguredOrigins();
+console.log("Allowed Origins:", configuredOrigins);
 
 const io = new Server(httpServer, {
-  pingTimeout: 30000,
-  pingInterval: 10000,
+  pingTimeout: 25000,
+  pingInterval: 20000,
   cors: {
-    origin: allowedOrigins,
+    origin: corsOriginValidator,
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allowedHeaders: ["Content-Type", "Authorization"],
     credentials: true,
   },
-  connectTimeout: 10000,
+  connectTimeout: 15000,
   transports: ["websocket", "polling"],
-  allowEIO3: true,
 });
 
 app.set("io", io);
 
 app.use(
   cors({
-    origin: allowedOrigins,
+    origin: corsOriginValidator,
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allowedHeaders: ["Content-Type", "Authorization"],
     credentials: true,
@@ -75,24 +86,23 @@ app.use(
 );
 app.use(cookieParser());
 
-app.use(
-  session({
-    secret: sessionSecret,
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-      secure: process.env.NODE_ENV === "production",
-      httpOnly: true,
-      maxAge: 24 * 60 * 60 * 1000,
-    },
-  }),
-);
+import { csrfOriginCheck } from "./middleware/auth";
+app.use(csrfOriginCheck);
 
 app.get("/api/v1/ping", (req, res) => {
   res.status(200).json({
     status: "ok",
     message: "pong",
     timestamp: Date.now(),
+  });
+});
+
+app.get("/api/v1/health", async (_req, res) => {
+  const dbHealthy = await checkDatabaseHealth();
+  res.status(dbHealthy ? 200 : 503).json({
+    status: dbHealthy ? "ok" : "degraded",
+    database: dbHealthy ? "connected" : "disconnected",
+    timestamp: new Date().toISOString(),
   });
 });
 
@@ -105,51 +115,38 @@ app.get("/", (req, res) => {
 });
 
 // Routes
+import authRouter from "./routes/auth";
+import adminRouter from "./routes/admin";
 import chatRouter from "./routes/chat";
 import messageRouter from "./routes/message";
-import webhookRouter from "./routes/webhooks";
-import connectDB from "./database/db";
+import attachmentRouter from "./routes/attachment";
+import paymentRouter from "./routes/payment";
+import { checkDatabaseHealth, disconnectPrisma } from "./database/prisma";
 import { errorHandler } from "./middleware/errorHandler";
 import { initializeSocketIO } from "./socket";
-
-const connectWithRetry = async () => {
-  let retries = 5;
-  while (retries) {
-    try {
-      console.log(`Attempting to connect to database (${6 - retries}/5)...`);
-      await connectDB();
-      console.log("Database connected successfully");
-      return true;
-    } catch (error) {
-      retries -= 1;
-      console.log(
-        `Database connection failed, retries left: ${retries}`,
-        error,
-      );
-      if (retries) await new Promise((resolve) => setTimeout(resolve, 2000));
-    }
-  }
-  return false;
-};
 
 initializeSocketIO(io);
 
 // API Routes
+app.use("/api/v1/auth", authRouter);
+app.use("/api/v1/admin", adminRouter);
 app.use("/api/v1/chats", chatRouter);
 app.use("/api/v1/messages", messageRouter);
-app.use("/api/v1/webhook", webhookRouter);
+app.use("/api/v1/attachments", attachmentRouter);
+app.use("/api/v1/payments", paymentRouter);
 
 app.use(errorHandler);
 
-const PORT = process.env.PORT || 10000;
+const PORT = process.env.PORT || 8000;
 
 (async (): Promise<void> => {
   try {
-    const dbConnected = await connectWithRetry();
-    if (!dbConnected) {
-      console.error("Failed to connect to database after multiple attempts");
-      console.log("Starting server without database connection...");
+    const pgHealthy = await checkDatabaseHealth();
+    if (!pgHealthy) {
+      console.error("Neon PostgreSQL health check failed on startup.");
+      process.exit(1);
     }
+    console.log("Neon PostgreSQL connected successfully");
 
     httpServer.listen(PORT, () => {
       console.log(`Server is running on http://localhost:${PORT}`);
@@ -159,3 +156,26 @@ const PORT = process.env.PORT || 10000;
     process.exit(1);
   }
 })();
+
+const shutdown = async () => {
+  socketLogger.info("server_shutdown");
+  io.close();
+  httpServer.close();
+  await disconnectPrisma();
+  process.exit(0);
+};
+
+process.on("unhandledRejection", (reason) => {
+  socketLogger.error("unhandled_rejection", {
+    error: reason instanceof Error ? reason.message : String(reason),
+  });
+});
+
+process.on("uncaughtException", (err) => {
+  socketLogger.error("uncaught_exception", {
+    error: err instanceof Error ? err.message : String(err),
+  });
+});
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

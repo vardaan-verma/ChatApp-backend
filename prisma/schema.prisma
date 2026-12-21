@@ -1,0 +1,296 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
+}
+
+enum UserRole {
+  ADMIN
+  CLIENT
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum ConversationMemberRole {
+  ADMIN
+  MEMBER
+}
+
+enum StorageProviderType {
+  LOCAL
+  R2
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+enum PaymentAuditAction {
+  QR_UPLOADED
+  QR_ACTIVATED
+  QR_DEACTIVATED
+  QR_ARCHIVED
+  QR_DELETED
+  PAYMENT_ASSIGNED
+  PAYMENT_REPLACED
+  PAYMENT_APPROVED
+  PAYMENT_CANCELLED
+  PAYMENT_CORRECTED
+}
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  userId       String     @unique @db.VarChar(32)
+  displayName  String?    @db.VarChar(100)
+  avatarId     String?    @db.VarChar(32)
+  passwordHash String
+  role         UserRole   @default(CLIENT)
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  lastLoginAt  DateTime?
+
+  sessions             Session[]
+  createdConversations Conversation[]       @relation("ConversationCreator")
+  memberships          ConversationMember[]
+  sentMessages         Message[]            @relation("MessageSender")
+  messageReads         MessageRead[]
+  uploadedAttachments  Attachment[]           @relation("AttachmentUploader")
+  messageDeletions     MessageDeletion[]
+  conversationDeletions ConversationDeletion[]
+  createdPaymentQRs    PaymentQRCode[]        @relation("PaymentQRCreator")
+  clientPayments       PaymentRequest[]       @relation("PaymentClient")
+  createdPayments      PaymentRequest[]       @relation("PaymentCreator")
+  approvedPayments     PaymentRequest[]       @relation("PaymentApprover")
+  cancelledPayments    PaymentRequest[]       @relation("PaymentCanceller")
+  paymentAuditLogs     PaymentAuditLog[]      @relation("PaymentAuditActor")
+
+  @@index([role, status])
+  @@index([status])
+}
+
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique
+  userId    String    @db.Uuid
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ipAddress String?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Conversation {
+  id             String           @id @default(uuid()) @db.Uuid
+  type           ConversationType
+  title          String?          @db.VarChar(120)
+  description    String?          @db.VarChar(500)
+  avatarUrl      String?
+  directClientId String?          @unique @db.Uuid
+  createdById    String?          @db.Uuid
+  lastMessageId  String?          @db.Uuid
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  createdBy User?                @relation("ConversationCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  members     ConversationMember[]
+  messages    Message[]
+  attachments Attachment[]
+  deletions   ConversationDeletion[]
+
+  @@index([type, updatedAt])
+  @@index([updatedAt])
+}
+
+model ConversationMember {
+  id             String                 @id @default(uuid()) @db.Uuid
+  conversationId String                 @db.Uuid
+  userId         String                 @db.Uuid
+  role           ConversationMemberRole @default(MEMBER)
+  joinedAt       DateTime               @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+  @@index([conversationId])
+}
+
+model Message {
+  id                String    @id @default(uuid()) @db.Uuid
+  conversationId    String    @db.Uuid
+  senderId          String?   @db.Uuid
+  senderDisplayName String?   @db.VarChar(100)
+  clientMessageId   String?   @db.VarChar(64)
+  content           String    @db.Text
+  replyToId         String?   @db.Uuid
+  isEdited          Boolean   @default(false)
+  editedAt          DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  conversation Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User?         @relation("MessageSender", fields: [senderId], references: [id], onDelete: SetNull)
+  reads        MessageRead[]
+  attachments  Attachment[]
+  deletions    MessageDeletion[]
+
+  @@unique([conversationId, senderId, clientMessageId])
+  @@index([conversationId, createdAt])
+}
+
+model MessageRead {
+  id        String   @id @default(uuid()) @db.Uuid
+  messageId String   @db.Uuid
+  userId    String   @db.Uuid
+  readAt    DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([userId, readAt])
+}
+
+model Attachment {
+  id              String              @id @default(uuid()) @db.Uuid
+  messageId       String              @db.Uuid
+  conversationId  String              @db.Uuid
+  uploaderId      String?             @db.Uuid
+  originalName    String              @db.VarChar(255)
+  storageKey      String              @unique @db.VarChar(255)
+  storageProvider StorageProviderType @default(LOCAL)
+  mimeType        String              @db.VarChar(127)
+  sizeBytes       Int
+  sha256          String              @db.VarChar(64)
+  createdAt       DateTime            @default(now())
+
+  message      Message      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  uploader     User?        @relation("AttachmentUploader", fields: [uploaderId], references: [id], onDelete: SetNull)
+
+  @@index([messageId])
+  @@index([conversationId, createdAt])
+}
+
+model MessageDeletion {
+  id        String   @id @default(uuid()) @db.Uuid
+  messageId String   @db.Uuid
+  userId    String   @db.Uuid
+  deletedAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([userId, deletedAt])
+}
+
+model ConversationDeletion {
+  id             String   @id @default(uuid()) @db.Uuid
+  conversationId String   @db.Uuid
+  userId         String   @db.Uuid
+  clearedAt      DateTime @default(now())
+  hidden         Boolean  @default(true)
+  updatedAt      DateTime @updatedAt
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId, hidden])
+}
+
+model PaymentQRCode {
+  id              String              @id @default(uuid()) @db.Uuid
+  label           String              @db.VarChar(120)
+  storageKey      String              @unique @db.VarChar(255)
+  storageProvider StorageProviderType @default(LOCAL)
+  mimeType        String              @db.VarChar(64)
+  sizeBytes       Int
+  isActive        Boolean             @default(false)
+  isArchived      Boolean             @default(false)
+  archivedAt      DateTime?
+  createdById     String?             @db.Uuid
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  createdBy       User?               @relation("PaymentQRCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  paymentRequests PaymentRequest[]
+  auditLogs       PaymentAuditLog[]
+
+  @@index([isActive, isArchived])
+  @@index([createdAt])
+}
+
+model PaymentRequest {
+  id                        String        @id @default(uuid()) @db.Uuid
+  clientId                  String?       @db.Uuid
+  clientUserIdSnapshot      String        @db.VarChar(32)
+  clientDisplayNameSnapshot String?       @db.VarChar(100)
+  amountInr                 Decimal       @db.Decimal(12, 2)
+  status                    PaymentStatus @default(PENDING)
+  qrCodeId                  String?       @db.Uuid
+  replacedById              String?       @db.Uuid
+  createdById               String?       @db.Uuid
+  approvedAt                DateTime?
+  approvedById              String?       @db.Uuid
+  approvedByName            String?       @db.VarChar(100)
+  cancelledAt               DateTime?
+  cancelledById             String?       @db.Uuid
+  cancelledByName           String?       @db.VarChar(100)
+  createdAt                 DateTime      @default(now())
+  updatedAt                 DateTime      @updatedAt
+
+  client      User?             @relation("PaymentClient", fields: [clientId], references: [id], onDelete: SetNull)
+  qrCode      PaymentQRCode?    @relation(fields: [qrCodeId], references: [id], onDelete: SetNull)
+  createdBy   User?             @relation("PaymentCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  approvedBy  User?             @relation("PaymentApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  cancelledBy User?             @relation("PaymentCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
+  auditLogs   PaymentAuditLog[]
+
+  @@index([clientId, status, createdAt])
+  @@index([status, createdAt])
+  @@index([createdAt])
+}
+
+model PaymentAuditLog {
+  id               String             @id @default(uuid()) @db.Uuid
+  action           PaymentAuditAction
+  actorId          String?            @db.Uuid
+  actorUserId      String             @db.VarChar(32)
+  targetUserId     String?            @db.Uuid
+  qrCodeId         String?            @db.Uuid
+  paymentRequestId String?            @db.Uuid
+  amountInr        Decimal?           @db.Decimal(12, 2)
+  details          String?            @db.VarChar(500)
+  createdAt        DateTime           @default(now())
+
+  actor          User?           @relation("PaymentAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  qrCode         PaymentQRCode?  @relation(fields: [qrCodeId], references: [id], onDelete: SetNull)
+  paymentRequest PaymentRequest? @relation(fields: [paymentRequestId], references: [id], onDelete: SetNull)
+
+  @@index([paymentRequestId, createdAt])
+  @@index([targetUserId, createdAt])
+  @@index([createdAt])
+}

@@ -1,39 +1,34 @@
 import type { CustomSocket } from "../../../types/Socket";
 import { ChatEventEnum } from "../../../utils/constants";
+import { socketLogger } from "../../../utils/socketLogger";
+
+type PingAck = (res: { timestamp: number }) => void;
 
 export class ConnectionHandlers {
-  static setupConnectionHandlers(socket: CustomSocket) {
-    const userId = socket.user?.id;
-    if (!userId) return;
-
-    socket.on("ping", (data: { timestamp: number }, callback) => {
-      console.log(
-        `Health check ping from user ${userId} on socket ${socket.id} at ${data.timestamp}`,
-      );
-      if (callback && typeof callback === "function") {
-        callback({ timestamp: Date.now(), serverTime: Date.now() });
+  static setupConnectionHandlers(socket: CustomSocket): void {
+    // Support both socket.emit("ping", cb) and socket.emit("ping", payload, cb)
+    socket.on("ping", (arg1?: unknown, arg2?: PingAck) => {
+      const callback =
+        typeof arg1 === "function"
+          ? (arg1 as PingAck)
+          : typeof arg2 === "function"
+            ? arg2
+            : undefined;
+      if (callback) {
+        callback({ timestamp: Date.now() });
       }
     });
 
-    socket.on("error", (error) => {
-      console.error(`Socket error for user ${userId}:`, error);
+    socket.on("error", (error: Error) => {
+      socketLogger.error("socket_runtime_error", {
+        socketId: socket.id,
+        userId: socket.user?.id,
+        error: error.message || "Socket error occurred.",
+      });
       socket.emit(
         ChatEventEnum.SOCKET_ERROR_EVENT,
-        error?.message || "An error occurred during connection.",
+        error.message || "Socket error occurred.",
       );
     });
-  }
-
-  static handleSocketDisconnection(
-    socket: CustomSocket,
-    onlineUserIds: Map<string, string>,
-  ) {
-    const userId = socket.user?.id;
-    if (!userId) return;
-
-    onlineUserIds.delete(userId);
-    console.log(`User ${userId} disconnected.`);
-    socket.leave(userId);
-    socket.broadcast.emit(ChatEventEnum.USER_IS_OFFLINE_EVENT, { userId });
   }
 }
