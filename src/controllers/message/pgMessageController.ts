@@ -19,6 +19,7 @@ import { getStorageProvider } from "../../services/storage/index.js";
 import { resolveCustomAvatarUrl } from "../../utils/avatars.js";
 import { isAnyOtherUserOnline } from "../../socket/index.js";
 import { socketLogger } from "../../utils/socketLogger.js";
+import { sendPushToUsers } from "../../services/fcm.js";
 import { getUnreadCountForConversation } from "../chat/pgChatController.js";
 
 const attachmentSelect = {
@@ -378,6 +379,29 @@ export const sendMessage = async (
           formatted,
         );
       }
+    }
+
+    const recipientIds = conversation.members
+      .map((m) => m.userId)
+      .filter((uid) => uid !== req.user!.id);
+    if (recipientIds.length > 0) {
+      const preview = rawContent
+        ? rawContent.slice(0, 120)
+        : validatedFiles.length === 1
+          ? `Sent ${validatedFiles[0].meta.originalName}`
+          : `Sent ${validatedFiles.length} attachments`;
+      void sendPushToUsers(recipientIds, {
+        title:
+          conversation.type === "GROUP" && conversation.title
+            ? `${senderDisplayName} (${conversation.title})`
+            : senderDisplayName,
+        body: preview,
+        data: {
+          type: "message",
+          chatId,
+          messageId: created.id,
+        },
+      });
     }
 
     res

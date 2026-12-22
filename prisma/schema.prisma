@@ -52,6 +52,11 @@ enum PaymentAuditAction {
   PAYMENT_CORRECTED
 }
 
+enum FcmPlatform {
+  WEB
+  ANDROID
+}
+
 model User {
   id                   String               @id @default(uuid()) @db.Uuid
   userId               String               @unique @db.VarChar(32)
@@ -81,9 +86,24 @@ model User {
   approvedPayments     PaymentRequest[]       @relation("PaymentApprover")
   cancelledPayments    PaymentRequest[]       @relation("PaymentCanceller")
   paymentAuditLogs     PaymentAuditLog[]      @relation("PaymentAuditActor")
+  fcmTokens            FcmToken[]
 
   @@index([role, status])
   @@index([status])
+}
+
+model FcmToken {
+  id        String      @id @default(uuid()) @db.Uuid
+  userId    String      @db.Uuid
+  token     String      @unique
+  platform  FcmPlatform
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("fcm_tokens")
 }
 
 model Session {

@@ -123,6 +123,7 @@ import attachmentRouter from "./routes/attachment.js";
 import paymentRouter from "./routes/payment.js";
 import profileRouter from "./routes/profile.js";
 import usersRouter from "./routes/users.js";
+import notificationsRouter from "./routes/notifications.js";
 import { checkDatabaseHealth, disconnectPrisma } from "./database/prisma.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { initializeSocketIO } from "./socket/index.js";
@@ -138,6 +139,7 @@ app.use("/api/v1/attachments", attachmentRouter);
 app.use("/api/v1/payments", paymentRouter);
 app.use("/api/v1/profile", profileRouter);
 app.use("/api/v1/users", usersRouter);
+app.use("/api/v1/notifications", notificationsRouter);
 
 app.use(errorHandler);
 

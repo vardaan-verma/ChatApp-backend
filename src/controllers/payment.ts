@@ -10,6 +10,7 @@ import { assertValidUuid, userRoom } from "../utils/conversationAuth.js";
 import { getStorageProvider } from "../services/storage/index.js";
 import { sanitizeFilename, validateUploadedFile } from "../utils/fileValidation.js";
 import { MAX_QR_IMAGE_BYTES, parseInrAmount } from "../utils/paymentValidation.js";
+import { sendPushToUsers } from "../services/fcm.js";
 
 function serializeQr(qr: {
   id: string;
@@ -118,13 +119,33 @@ function emitPaymentUpdate(
   payment: ReturnType<typeof serializePayment>,
 ): void {
   const io = req.app.get("io") as SocketIOServer | undefined;
-  if (!io) return;
-
-  const payload = { eventType, payment };
-  if (clientId) {
-    io.to(userRoom(clientId)).emit(ChatEventEnum.PAYMENT_UPDATED_EVENT, payload);
+  if (io) {
+    const payload = { eventType, payment };
+    if (clientId) {
+      io.to(userRoom(clientId)).emit(ChatEventEnum.PAYMENT_UPDATED_EVENT, payload);
+    }
+    io.to("admins").emit(ChatEventEnum.PAYMENT_UPDATED_EVENT, payload);
   }
-  io.to("admins").emit(ChatEventEnum.PAYMENT_UPDATED_EVENT, payload);
+
+  if (clientId) {
+    const title =
+      eventType === "PAYMENT_APPROVED"
+        ? "Payment Approved"
+        : eventType === "PAYMENT_CANCELLED"
+          ? "Payment Request Cancelled"
+          : "New Payment Request";
+    const body =
+      eventType === "PAYMENT_APPROVED"
+        ? `Your payment of ₹${payment.amountInr} has been verified.`
+        : eventType === "PAYMENT_CANCELLED"
+          ? `Your payment request of ₹${payment.amountInr} was cancelled.`
+          : `You have a new assigned payment of ₹${payment.amountInr}.`;
+    void sendPushToUsers([clientId], {
+      title,
+      body,
+      data: { type: "payment", paymentId: payment.id },
+    });
+  }
 }
 
 function emitQrUpdate(

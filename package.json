@@ -44,6 +44,7 @@
     "express": "^5.1.0",
     "express-rate-limit": "^7.5.0",
     "express-session": "^1.18.1",
+    "firebase-admin": "^14.7.0",
     "jose": "^6.0.11",
     "lusca": "^1.7.0",
     "morgan": "^1.10.0",
