@@ -273,6 +273,7 @@ model PaymentRequest {
   clientUserIdSnapshot      String        @db.VarChar(32)
   clientDisplayNameSnapshot String?       @db.VarChar(100)
   amountInr                 Decimal       @db.Decimal(12, 2)
+  remarks                   String?       @db.VarChar(500)
   status                    PaymentStatus @default(PENDING)
   qrCodeId                  String?       @db.Uuid
   replacedById              String?       @db.Uuid

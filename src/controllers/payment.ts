@@ -69,6 +69,7 @@ function serializePayment(p: {
   clientUserIdSnapshot: string;
   clientDisplayNameSnapshot: string | null;
   amountInr: Prisma.Decimal;
+  remarks?: string | null;
   status: "PENDING" | "PAID" | "CANCELLED";
   qrCodeId: string | null;
   replacedById: string | null;
@@ -103,6 +104,7 @@ function serializePayment(p: {
       p.clientUserIdSnapshot,
     clientAvatarId: p.client?.avatarId || null,
     amountInr: p.amountInr.toFixed(2),
+    remarks: p.remarks ?? null,
     status: p.status,
     qrCodeId: p.qrCodeId,
     qrLabel: p.qrCode?.label || null,
@@ -476,6 +478,10 @@ export const archiveQrCode = async (
       req.body?.confirmNoActiveQr === true ||
       req.body?.confirmNoActiveQr === "true";
 
+    const rawRemarks =
+      typeof req.body?.remarks === "string" ? req.body.remarks.trim() : "";
+    const remarks = rawRemarks ? rawRemarks.slice(0, 500) : null;
+
     const result = await prisma.$transaction(async (tx) => {
       const target = await tx.paymentQRCode.findUnique({ where: { id: qrId } });
       if (!target) {
@@ -671,6 +677,10 @@ export const assignPayment = async (
       throw new ApiError(400, "Cannot assign a payment to a suspended client.");
     }
 
+    const rawRemarks =
+      typeof req.body?.remarks === "string" ? req.body.remarks.trim() : "";
+    const remarks = rawRemarks ? rawRemarks.slice(0, 500) : null;
+
     const result = await prisma.$transaction(
       async (tx) => {
         const activeQr = await tx.paymentQRCode.findFirst({
@@ -704,6 +714,7 @@ export const assignPayment = async (
             clientUserIdSnapshot: client.userId,
             clientDisplayNameSnapshot: client.displayName || client.userId,
             amountInr: new Prisma.Decimal(normalizedAmount),
+            remarks,
             status: "PENDING",
             qrCodeId: activeQr?.id || null,
             createdById: req.user!.id,
