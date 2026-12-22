@@ -21,6 +21,7 @@ import {
   listAdminPayments,
   listPaymentAuditLogs,
   listQrCodes,
+  updateQrUpiLink,
   uploadQrCode,
 } from "../controllers/payment.js";
 import { authenticate, requireAdmin } from "../middleware/auth.js";
@@ -46,6 +47,7 @@ router.post("/payments/qr", qrImageUpload, uploadQrCode);
 router.patch("/payments/qr/:qrId/activate", activateQrCode);
 router.patch("/payments/qr/:qrId/deactivate", deactivateQrCode);
 router.patch("/payments/qr/:qrId/archive", archiveQrCode);
+router.patch("/payments/qr/:qrId/upi-link", updateQrUpiLink);
 router.delete("/payments/qr/:qrId", deleteQrCode);
 
 router.get("/payments", listAdminPayments);

@@ -247,6 +247,7 @@ model ConversationDeletion {
 model PaymentQRCode {
   id              String              @id @default(uuid()) @db.Uuid
   label           String              @db.VarChar(120)
+  upiLink         String?             @db.VarChar(1024)
   storageKey      String              @unique @db.VarChar(255)
   storageProvider StorageProviderType @default(LOCAL)
   mimeType        String              @db.VarChar(64)

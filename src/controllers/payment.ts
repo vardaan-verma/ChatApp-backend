@@ -12,21 +12,45 @@ import { sanitizeFilename, validateUploadedFile } from "../utils/fileValidation.
 import { MAX_QR_IMAGE_BYTES, parseInrAmount } from "../utils/paymentValidation.js";
 import { sendPushToUsers } from "../services/fcm.js";
 
-function serializeQr(qr: {
-  id: string;
-  label: string;
-  mimeType: string;
-  sizeBytes: number;
-  isActive: boolean;
-  isArchived: boolean;
-  archivedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-  _count?: { paymentRequests: number };
-}) {
+function sanitizeUpiLink(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 1024) {
+    throw new ApiError(400, "UPI link must be 1024 characters or fewer.");
+  }
+  if (/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/.test(trimmed)) {
+    return `upi://pay?pa=${encodeURIComponent(trimmed)}`;
+  }
+  if (!/^(upi|https):\/\//i.test(trimmed)) {
+    throw new ApiError(
+      400,
+      "UPI link must start with upi://, https://, or be a valid UPI ID (e.g. name@bank).",
+    );
+  }
+  return trimmed;
+}
+
+function serializeQr(
+  qr: {
+    id: string;
+    label: string;
+    upiLink?: string | null;
+    mimeType: string;
+    sizeBytes: number;
+    isActive: boolean;
+    isArchived: boolean;
+    archivedAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+    _count?: { paymentRequests: number };
+  },
+  includeLabel = true,
+) {
   return {
     id: qr.id,
-    label: qr.label,
+    label: includeLabel ? qr.label : "",
+    upiLink: qr.upiLink ?? null,
     mimeType: qr.mimeType,
     sizeBytes: qr.sizeBytes,
     isActive: qr.isActive,
@@ -196,6 +220,7 @@ export const uploadQrCode = async (
       0,
       120,
     );
+    const upiLink = sanitizeUpiLink(req.body?.upiLink);
     const activateImmediately =
       req.body?.activate === true || req.body?.activate === "true";
 
@@ -219,6 +244,7 @@ export const uploadQrCode = async (
         const qr = await tx.paymentQRCode.create({
           data: {
             label,
+            upiLink,
             storageKey,
             storageProvider: storage.providerType,
             mimeType: validated.mimeType,
@@ -300,7 +326,7 @@ export const listQrCodes = async (
     res.status(200).json(
       new ApiResponse(
         200,
-        { qrCodes: qrs.map(serializeQr) },
+        { qrCodes: qrs.map((q) => serializeQr(q)) },
         "Payment QR codes listed.",
       ),
     );
@@ -557,6 +583,61 @@ export const deleteQrCode = async (
     res
       .status(200)
       .json(new ApiResponse(200, { id: qrId }, "QR code deleted."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateQrUpiLink = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { qrId } = req.params;
+    assertValidUuid(qrId, "QR ID");
+
+    const upiLink = sanitizeUpiLink(req.body?.upiLink);
+
+    const existing = await prisma.paymentQRCode.findUnique({
+      where: { id: qrId },
+    });
+    if (!existing) {
+      throw new ApiError(404, "Payment QR code not found.");
+    }
+
+    const updated = await prisma.paymentQRCode.update({
+      where: { id: qrId },
+      data: { upiLink },
+      include: { _count: { select: { paymentRequests: true } } },
+    });
+
+    await prisma.paymentAuditLog.create({
+      data: {
+        action: "QR_UPLOADED",
+        actorId: req.user.id,
+        actorUserId: req.user.userId,
+        qrCodeId: updated.id,
+        details: upiLink
+          ? `Updated UPI link for QR "${updated.label}"`
+          : `Cleared UPI link for QR "${updated.label}"`,
+      },
+    });
+
+    if (updated.isActive && !updated.isArchived) {
+      emitQrUpdate(req, "QR_UPDATED", serializeQr(updated, false));
+    }
+
+    res
+      .status(200)
+      .json(
+        new ApiResponse(
+          200,
+          { qrCode: serializeQr(updated, true) },
+          "QR UPI link updated.",
+        ),
+      );
   } catch (error) {
     next(error);
   }
@@ -1066,7 +1147,7 @@ export const listPaymentAuditLogs = async (
 // ======================= CLIENT / AUTHENTICATED ENDPOINTS =======================
 
 export const getActiveQr = async (
-  _req: Request,
+  req: Request,
   res: Response,
   next: NextFunction,
 ) => {
@@ -1074,11 +1155,12 @@ export const getActiveQr = async (
     const active = await prisma.paymentQRCode.findFirst({
       where: { isActive: true, isArchived: false },
     });
+    const isAdmin = req.user?.role === "ADMIN";
 
     res.status(200).json(
       new ApiResponse(
         200,
-        { qrCode: active ? serializeQr(active) : null },
+        { qrCode: active ? serializeQr(active, isAdmin) : null },
         active ? "Active payment QR retrieved." : "No active payment QR set.",
       ),
     );
@@ -1160,11 +1242,12 @@ export const getMyPaymentSummary = async (
         include: paymentInclude,
       }));
 
+    const isAdmin = req.user.role === "ADMIN";
     res.status(200).json(
       new ApiResponse(
         200,
         {
-          activeQr: activeQr ? serializeQr(activeQr) : null,
+          activeQr: activeQr ? serializeQr(activeQr, isAdmin) : null,
           activeRequest: activeRequest ? serializePayment(activeRequest) : null,
           latestRequest: latestRequest ? serializePayment(latestRequest) : null,
         },
