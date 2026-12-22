@@ -529,20 +529,17 @@ export const deleteQrCode = async (
       );
     }
 
-    if (target._count.paymentRequests > 0) {
-      throw new ApiError(
-        409,
-        "This QR code is referenced by historical or active payment requests and cannot be deleted. Archive it instead.",
-      );
-    }
-
     await prisma.$transaction(async (tx) => {
       await tx.paymentAuditLog.create({
         data: {
           action: "QR_DELETED",
           actorId: req.user!.id,
           actorUserId: req.user!.userId,
-          details: `Deleted unused QR "${target.label}" (${target.id})`,
+          details: `Deleted QR "${target.label}" (${target.id})${
+            target._count.paymentRequests > 0
+              ? ` (unlinked from ${target._count.paymentRequests} historical payment record(s); payment history preserved)`
+              : ""
+          }`,
         },
       });
       await tx.paymentQRCode.delete({ where: { id: qrId } });
