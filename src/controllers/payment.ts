@@ -19,8 +19,8 @@ function sanitizeUpiLink(raw: unknown): string | null {
   if (trimmed.length > 1024) {
     throw new ApiError(400, "UPI link must be 1024 characters or fewer.");
   }
-  if (/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/.test(trimmed)) {
-    return `upi://pay?pa=${encodeURIComponent(trimmed)}`;
+  if (/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z0-9.\-]{2,64}$/.test(trimmed)) {
+    return `upi://pay?pa=${trimmed}&pn=InsureTalk&cu=INR`;
   }
   if (!/^(upi|https):\/\//i.test(trimmed)) {
     throw new ApiError(
