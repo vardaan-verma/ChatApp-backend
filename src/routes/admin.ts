@@ -5,6 +5,7 @@ import {
   listClients,
   reactivateClient,
   resetClientPassword,
+  ringClient,
   suspendClient,
   updateClientAvatar,
 } from "../controllers/admin.js";
@@ -36,6 +37,7 @@ router.patch("/users/:id/avatar", updateClientAvatar);
 router.patch("/users/:id/suspend", suspendClient);
 router.patch("/users/:id/reactivate", reactivateClient);
 router.post("/users/:id/reset-password", resetClientPassword);
+router.post("/users/:id/ring", ringClient);
 router.delete("/users/:id", deleteClient);
 
 // Admin Payment Management

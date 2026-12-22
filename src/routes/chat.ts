@@ -10,6 +10,7 @@ import {
   getOrCreateDirectConversation,
   listConversations,
   removeGroupMember,
+  ringConversation,
   updateGroupConversation,
 } from "../controllers/chat/pgChatController.js";
 
@@ -39,7 +40,8 @@ router.delete(
   removeGroupMember,
 );
 
-// Single conversation details, per-user delete, & admin-only global deletion
+// Single conversation details, ring, per-user delete, & admin-only global deletion
+router.post("/:chatId/ring", requireAdmin, ringConversation);
 router.get("/chat/:chatId", getConversationById);
 router.delete("/:chatId/me", deleteConversationForMe);
 router.delete("/chat/:chatId", requireAdmin, deleteConversation);

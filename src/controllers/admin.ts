@@ -15,6 +15,9 @@ import {
   revokeAllUserSessions,
 } from "../utils/session.js";
 import { getStorageProvider } from "../services/storage/index.js";
+import { sendPushToUsers } from "../services/fcm.js";
+import { ChatEventEnum } from "../utils/constants.js";
+import { userRoom } from "../utils/conversationAuth.js";
 import {
   ALL_AVATAR_IDS,
   isValidAvatarId,
@@ -452,6 +455,63 @@ export const deleteClient = async (
     res
       .status(200)
       .json(new ApiResponse(200, { id }, "Client account deleted."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const ringClient = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) {
+      throw new ApiError(401, "Authentication required.");
+    }
+    const { id } = req.params;
+    assertValidUuid(id);
+
+    const target = await prisma.user.findUnique({
+      where: { id },
+      select: { id: true, userId: true, displayName: true, role: true, status: true },
+    });
+
+    if (!target || target.role !== "CLIENT") {
+      throw new ApiError(404, "Client account not found.");
+    }
+    if (target.status !== "ACTIVE") {
+      throw new ApiError(400, "Cannot ring a suspended client.");
+    }
+
+    const adminName = req.user.displayName || req.user.userId || "Administrator";
+    const ringPayload = {
+      type: "ring",
+      fromName: adminName,
+      title: "InsureTalk Ring",
+      body: `${adminName} is ringing you.`,
+    };
+
+    const io = req.app.get("io") as SocketIOServer | undefined;
+    if (io) {
+      io.to(userRoom(target.id)).emit(ChatEventEnum.ADMIN_RING_EVENT, ringPayload);
+    }
+
+    await sendPushToUsers([target.id], {
+      title: ringPayload.title,
+      body: ringPayload.body,
+      channelId: "insuretalk_ringer_v2",
+      data: {
+        type: "ring",
+        fromName: adminName,
+        title: ringPayload.title,
+        body: ringPayload.body,
+      },
+    });
+
+    res
+      .status(200)
+      .json(new ApiResponse(200, { id: target.id }, "Ring alert sent."));
   } catch (error) {
     next(error);
   }

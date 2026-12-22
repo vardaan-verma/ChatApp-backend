@@ -41,4 +41,7 @@ export const ChatEventEnum = Object.freeze({
   // Payment Events
   PAYMENT_UPDATED_EVENT: "paymentUpdated",
   PAYMENT_QR_UPDATED_EVENT: "paymentQrUpdated",
+
+  // Admin Ring Alert
+  ADMIN_RING_EVENT: "adminRing",
 });

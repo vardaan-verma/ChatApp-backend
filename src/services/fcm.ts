@@ -48,6 +48,7 @@ export async function sendPushToUsers(
   payload: {
     title: string;
     body: string;
+    channelId?: string;
     data?: Record<string, string>;
   },
 ): Promise<void> {
@@ -87,7 +88,7 @@ export async function sendPushToUsers(
       android: {
         priority: "high",
         notification: {
-          channelId: "insuretalk_messages",
+          channelId: payload.channelId || "insuretalk_messages_v2",
           sound: "default",
         },
       },

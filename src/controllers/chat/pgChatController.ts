@@ -12,6 +12,7 @@ import {
   userRoom,
 } from "../../utils/conversationAuth.js";
 import { getStorageProvider } from "../../services/storage/index.js";
+import { sendPushToUsers } from "../../services/fcm.js";
 import { resolveCustomAvatarUrl } from "../../utils/avatars.js";
 
 const memberSelect = {
@@ -869,6 +870,73 @@ export const deleteConversation = async (
     res
       .status(200)
       .json(new ApiResponse(200, { chatId }, "Conversation deleted."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const ringConversation = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) {
+      throw new ApiError(401, "Authentication required.");
+    }
+    const { chatId } = req.params;
+    const conversation = await assertConversationAccess(chatId, req.user);
+
+    const activeClientIds = conversation.members
+      .filter((m) => m.user.role === "CLIENT" && m.user.status === "ACTIVE")
+      .map((m) => m.userId);
+
+    if (activeClientIds.length === 0) {
+      throw new ApiError(400, "No active clients in this conversation to ring.");
+    }
+
+    const adminName = req.user.displayName || req.user.userId || "Administrator";
+    const title =
+      conversation.type === "GROUP" && conversation.title
+        ? `InsureTalk Ring (${conversation.title})`
+        : "InsureTalk Ring";
+    const body = `${adminName} is ringing you.`;
+
+    const io = req.app.get("io") as SocketIOServer | undefined;
+    if (io) {
+      for (const uid of activeClientIds) {
+        io.to(userRoom(uid)).emit(ChatEventEnum.ADMIN_RING_EVENT, {
+          type: "ring",
+          chatId,
+          fromName: adminName,
+          title,
+          body,
+        });
+      }
+    }
+
+    await sendPushToUsers(activeClientIds, {
+      title,
+      body,
+      channelId: "insuretalk_ringer_v2",
+      data: {
+        type: "ring",
+        chatId,
+        fromName: adminName,
+        title,
+        body,
+      },
+    });
+
+    res
+      .status(200)
+      .json(
+        new ApiResponse(
+          200,
+          { chatId, count: activeClientIds.length },
+          "Ring alert sent.",
+        ),
+      );
   } catch (error) {
     next(error);
   }
