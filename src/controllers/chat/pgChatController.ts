@@ -887,9 +887,16 @@ export const ringConversation = async (
     const { chatId } = req.params;
     const conversation = await assertConversationAccess(chatId, req.user);
 
-    const activeClientIds = conversation.members
-      .filter((m) => m.user.role === "CLIENT" && m.user.status === "ACTIVE")
-      .map((m) => m.userId);
+    const memberIds = conversation.members.map((m) => m.userId);
+    const activeClients = await prisma.user.findMany({
+      where: {
+        id: { in: memberIds },
+        role: "CLIENT",
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    });
+    const activeClientIds = activeClients.map((u) => u.id);
 
     if (activeClientIds.length === 0) {
       throw new ApiError(400, "No active clients in this conversation to ring.");
