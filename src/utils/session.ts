@@ -4,7 +4,8 @@ import type { Server as SocketIOServer } from "socket.io";
 import { prisma } from "../database/prisma.js";
 
 export const SESSION_COOKIE_NAME = "weechat_session";
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const SESSION_RENEW_THRESHOLD_MS = 15 * 24 * 60 * 60 * 1000; // 15 days
 
 export function hashSessionToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
@@ -91,6 +92,17 @@ export async function validateSessionToken(rawToken: string) {
   if (session.expiresAt <= now) return null;
   if (session.user.status !== "ACTIVE") return null;
 
+  // Sliding renewal: extend active sessions automatically so active users aren't logged out
+  if (session.expiresAt.getTime() - now.getTime() < SESSION_RENEW_THRESHOLD_MS) {
+    const newExpiry = new Date(now.getTime() + SESSION_TTL_MS);
+    prisma.session
+      .update({
+        where: { id: session.id },
+        data: { expiresAt: newExpiry },
+      })
+      .catch(() => {});
+  }
+
   return {
     sessionId: session.id,
     user: session.user,
@@ -116,6 +128,17 @@ export async function validateActiveSessionById(sessionId: string) {
   if (session.revokedAt !== null) return null;
   if (session.expiresAt <= now) return null;
   if (session.user.status !== "ACTIVE") return null;
+
+  // Sliding renewal: extend active sessions automatically so active users aren't logged out
+  if (session.expiresAt.getTime() - now.getTime() < SESSION_RENEW_THRESHOLD_MS) {
+    const newExpiry = new Date(now.getTime() + SESSION_TTL_MS);
+    prisma.session
+      .update({
+        where: { id: session.id },
+        data: { expiresAt: newExpiry },
+      })
+      .catch(() => {});
+  }
 
   return session.user;
 }
