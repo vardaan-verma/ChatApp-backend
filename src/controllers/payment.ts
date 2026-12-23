@@ -688,26 +688,6 @@ export const assignPayment = async (
           select: { id: true },
         });
 
-        const existingPending = await tx.paymentRequest.findFirst({
-          where: { clientId, status: "PENDING" },
-        });
-
-        let replacedOldId: string | null = null;
-        if (existingPending) {
-          replacedOldId = existingPending.id;
-          // Must clear PENDING status BEFORE inserting the replacement row so
-          // the DB partial unique index (one PENDING per client) holds at all times.
-          await tx.paymentRequest.update({
-            where: { id: existingPending.id },
-            data: {
-              status: "CANCELLED",
-              cancelledAt: new Date(),
-              cancelledById: req.user!.id,
-              cancelledByName: req.user!.displayName || req.user!.userId,
-            },
-          });
-        }
-
         const created = await tx.paymentRequest.create({
           data: {
             clientId,
@@ -722,62 +702,34 @@ export const assignPayment = async (
           include: paymentInclude,
         });
 
-        if (existingPending) {
-          await tx.paymentRequest.update({
-            where: { id: existingPending.id },
-            data: {
-              replacedById: created.id,
-            },
-          });
+        await tx.paymentAuditLog.create({
+          data: {
+            action: "PAYMENT_ASSIGNED",
+            actorId: req.user!.id,
+            actorUserId: req.user!.userId,
+            targetUserId: clientId,
+            paymentRequestId: created.id,
+            amountInr: created.amountInr,
+            details: `Assigned payment of ₹${created.amountInr.toFixed(2)} to ${client.userId}`,
+          },
+        });
 
-          await tx.paymentAuditLog.create({
-            data: {
-              action: "PAYMENT_REPLACED",
-              actorId: req.user!.id,
-              actorUserId: req.user!.userId,
-              targetUserId: clientId,
-              paymentRequestId: created.id,
-              amountInr: created.amountInr,
-              details: `Replaced pending ₹${existingPending.amountInr.toFixed(2)} (${existingPending.id}) with ₹${created.amountInr.toFixed(2)}`,
-            },
-          });
-        } else {
-          await tx.paymentAuditLog.create({
-            data: {
-              action: "PAYMENT_ASSIGNED",
-              actorId: req.user!.id,
-              actorUserId: req.user!.userId,
-              targetUserId: clientId,
-              paymentRequestId: created.id,
-              amountInr: created.amountInr,
-              details: `Assigned payment of ₹${created.amountInr.toFixed(2)} to ${client.userId}`,
-            },
-          });
-        }
-
-        return { created, replacedOldId };
+        return { created };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
 
     const formatted = serializePayment(result.created);
-    emitPaymentUpdate(
-      req,
-      clientId,
-      result.replacedOldId ? "PAYMENT_REPLACED" : "PAYMENT_ASSIGNED",
-      formatted,
-    );
+    emitPaymentUpdate(req, clientId, "PAYMENT_ASSIGNED", formatted);
 
     res.status(201).json(
       new ApiResponse(
         201,
         {
           payment: formatted,
-          replacedPaymentId: result.replacedOldId,
+          replacedPaymentId: null,
         },
-        result.replacedOldId
-          ? "Payment request updated (previous unpaid request archived as cancelled)."
-          : "Payment request assigned.",
+        "Payment request assigned.",
       ),
     );
   } catch (error) {
@@ -1240,18 +1192,30 @@ export const getMyPaymentSummary = async (
       where: { isActive: true, isArchived: false },
     });
 
-    const activeRequest = await prisma.paymentRequest.findFirst({
-      where: { clientId: userId, status: "PENDING" },
+    const recentPayments = await prisma.paymentRequest.findMany({
+      where: { clientId: userId },
+      orderBy: { createdAt: "desc" },
+      take: 5,
       include: paymentInclude,
     });
 
-    const latestRequest =
-      activeRequest ||
+    const pendingAgg = await prisma.paymentRequest.aggregate({
+      where: { clientId: userId, status: "PENDING" },
+      _sum: { amountInr: true },
+    });
+    const totalPendingAmount = (
+      pendingAgg._sum.amountInr ?? new Prisma.Decimal(0)
+    ).toFixed(2);
+
+    const activeRequest =
+      recentPayments.find((p) => p.status === "PENDING") ??
       (await prisma.paymentRequest.findFirst({
-        where: { clientId: userId },
+        where: { clientId: userId, status: "PENDING" },
         orderBy: { createdAt: "desc" },
         include: paymentInclude,
       }));
+
+    const latestRequest = activeRequest || recentPayments[0] || null;
 
     const isAdmin = req.user.role === "ADMIN";
     res.status(200).json(
@@ -1261,6 +1225,8 @@ export const getMyPaymentSummary = async (
           activeQr: activeQr ? serializeQr(activeQr, isAdmin) : null,
           activeRequest: activeRequest ? serializePayment(activeRequest) : null,
           latestRequest: latestRequest ? serializePayment(latestRequest) : null,
+          recentPayments: recentPayments.map(serializePayment),
+          totalPendingAmount,
         },
         "Client payment summary retrieved.",
       ),
@@ -1285,20 +1251,36 @@ export const getMyPaymentHistory = async (
 
     const where: Prisma.PaymentRequestWhereInput = { clientId: userId };
 
-    const history = await prisma.paymentRequest.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      skip,
-      take: limit,
-      include: paymentInclude,
-    });
-    const total = await prisma.paymentRequest.count({ where });
+    const [history, total, activeQr, pendingAgg] = await Promise.all([
+      prisma.paymentRequest.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+        include: paymentInclude,
+      }),
+      prisma.paymentRequest.count({ where }),
+      prisma.paymentQRCode.findFirst({
+        where: { isActive: true, isArchived: false },
+      }),
+      prisma.paymentRequest.aggregate({
+        where: { clientId: userId, status: "PENDING" },
+        _sum: { amountInr: true },
+      }),
+    ]);
+
+    const totalPendingAmount = (
+      pendingAgg._sum.amountInr ?? new Prisma.Decimal(0)
+    ).toFixed(2);
+    const isAdmin = req.user.role === "ADMIN";
 
     res.status(200).json(
       new ApiResponse(
         200,
         {
           payments: history.map(serializePayment),
+          activeQr: activeQr ? serializeQr(activeQr, isAdmin) : null,
+          totalPendingAmount,
           pagination: {
             page,
             limit,
