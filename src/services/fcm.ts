@@ -66,14 +66,23 @@ export async function sendPushToUsers(
 
     if (records.length === 0) return;
 
+    const isRing = payload.channelId === "insuretalk_ringer_v2";
     const tokens = records.map((r) => r.token);
     const res = await getMessaging().sendEachForMulticast({
       tokens,
-      notification: {
+      ...(isRing
+        ? {}
+        : {
+            notification: {
+              title: payload.title,
+              body: payload.body,
+            },
+          }),
+      data: {
+        ...(payload.data || {}),
         title: payload.title,
         body: payload.body,
       },
-      data: payload.data,
       webpush: {
         notification: {
           title: payload.title,
@@ -85,13 +94,17 @@ export async function sendPushToUsers(
           link: payload.data?.chatId ? "/chats" : "/",
         },
       },
-      android: {
-        priority: "high",
-        notification: {
-          channelId: payload.channelId || "insuretalk_messages_v2",
-          sound: "default",
-        },
-      },
+      android: isRing
+        ? {
+            priority: "high",
+          }
+        : {
+            priority: "high",
+            notification: {
+              channelId: payload.channelId || "insuretalk_messages_v2",
+              sound: "default",
+            },
+          },
     });
 
     const invalidTokens: string[] = [];
