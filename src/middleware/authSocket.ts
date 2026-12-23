@@ -27,7 +27,11 @@ export default async (
 ) => {
   try {
     const cookies = parseCookieHeader(socket.handshake.headers.cookie);
-    const rawToken = cookies[SESSION_COOKIE_NAME];
+    const authToken =
+      typeof socket.handshake.auth?.token === "string"
+        ? socket.handshake.auth.token.trim()
+        : "";
+    const rawToken = cookies[SESSION_COOKIE_NAME] || authToken;
 
     if (!rawToken) {
       socketLogger.warn("socket_auth_failed", {

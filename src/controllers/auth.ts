@@ -79,6 +79,7 @@ export const login = async (
             role: user.role,
             status: user.status,
           },
+          socketToken: rawToken,
         },
         "Logged in successfully.",
       ),
@@ -123,6 +124,11 @@ export const getMe = async (
       throw new ApiError(401, "Authentication required.");
     }
 
+    const rawToken =
+      typeof req.cookies?.[SESSION_COOKIE_NAME] === "string"
+        ? req.cookies[SESSION_COOKIE_NAME]
+        : null;
+
     res.status(200).json(
       new ApiResponse(
         200,
@@ -136,6 +142,7 @@ export const getMe = async (
             role: req.user.role,
             status: req.user.status,
           },
+          socketToken: rawToken,
         },
         "Authenticated user retrieved.",
       ),
