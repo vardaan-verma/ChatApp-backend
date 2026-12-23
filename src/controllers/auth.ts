@@ -3,6 +3,7 @@ import { prisma } from "../database/prisma.js";
 import ApiError from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import {
+  hashPassword,
   isValidUserId,
   normalizeUserId,
   verifyPassword,
@@ -139,6 +140,72 @@ export const getMe = async (
         "Authenticated user retrieved.",
       ),
     );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const changePassword = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) {
+      throw new ApiError(401, "Authentication required.");
+    }
+
+    const currentPassword =
+      typeof req.body?.currentPassword === "string"
+        ? req.body.currentPassword
+        : "";
+    const newPassword =
+      typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+
+    if (!currentPassword || !newPassword) {
+      throw new ApiError(
+        400,
+        "Current password and new password are required.",
+      );
+    }
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      throw new ApiError(
+        400,
+        "New password must be between 8 and 128 characters.",
+      );
+    }
+
+    if (newPassword === currentPassword) {
+      throw new ApiError(
+        400,
+        "New password must be different from your current password.",
+      );
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { id: true, passwordHash: true, status: true },
+    });
+
+    if (!user || user.status !== "ACTIVE") {
+      throw new ApiError(403, "Account is not active.");
+    }
+
+    const valid = await verifyPassword(user.passwordHash, currentPassword);
+    if (!valid) {
+      throw new ApiError(401, "Current password is incorrect.");
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash },
+    });
+
+    res
+      .status(200)
+      .json(new ApiResponse(200, null, "Password updated successfully."));
   } catch (error) {
     next(error);
   }
