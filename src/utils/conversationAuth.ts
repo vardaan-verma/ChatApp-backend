@@ -31,7 +31,7 @@ export function userRoom(userId: string): string {
  */
 export async function assertConversationAccess(
   conversationId: string,
-  user: { id: string; role: "ADMIN" | "CLIENT" },
+  user: { id: string; role: "ADMIN" | "EMPLOYEE" | "CLIENT" },
 ) {
   assertValidUuid(conversationId, "conversation ID");
 
@@ -72,7 +72,7 @@ export async function assertConversationAccess(
  */
 export async function canAccessConversation(
   conversationId: string,
-  user: { id: string; role: "ADMIN" | "CLIENT" },
+  user: { id: string; role: "ADMIN" | "EMPLOYEE" | "CLIENT" },
 ): Promise<boolean> {
   if (!isValidUuid(conversationId)) return false;
 

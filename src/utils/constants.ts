@@ -44,4 +44,7 @@ export const ChatEventEnum = Object.freeze({
 
   // Admin Ring Alert
   ADMIN_RING_EVENT: "adminRing",
+
+  // Employee Work Events
+  WORK_UPDATED_EVENT: "workUpdated",
 });

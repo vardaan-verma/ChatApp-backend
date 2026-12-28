@@ -124,6 +124,7 @@ import paymentRouter from "./routes/payment.js";
 import profileRouter from "./routes/profile.js";
 import usersRouter from "./routes/users.js";
 import notificationsRouter from "./routes/notifications.js";
+import worksRouter from "./routes/works.js";
 import { checkDatabaseHealth, disconnectPrisma } from "./database/prisma.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { initializeSocketIO } from "./socket/index.js";
@@ -140,6 +141,7 @@ app.use("/api/v1/payments", paymentRouter);
 app.use("/api/v1/profile", profileRouter);
 app.use("/api/v1/users", usersRouter);
 app.use("/api/v1/notifications", notificationsRouter);
+app.use("/api/v1/works", worksRouter);
 
 app.use(errorHandler);
 

@@ -10,6 +10,7 @@ datasource db {
 
 enum UserRole {
   ADMIN
+  EMPLOYEE
   CLIENT
 }
 
@@ -52,6 +53,16 @@ enum PaymentAuditAction {
   PAYMENT_CORRECTED
 }
 
+enum WorkMode {
+  ONLINE
+  OFFLINE
+}
+
+enum WorkStatus {
+  PENDING
+  DONE
+}
+
 enum FcmPlatform {
   WEB
   ANDROID
@@ -87,6 +98,8 @@ model User {
   cancelledPayments    PaymentRequest[]       @relation("PaymentCanceller")
   paymentAuditLogs     PaymentAuditLog[]      @relation("PaymentAuditActor")
   fcmTokens            FcmToken[]
+  employeeWorkLogs     WorkLog[]              @relation("WorkEmployee")
+  clientWorkLogs       WorkLog[]              @relation("WorkClient")
 
   @@index([role, status])
   @@index([status])
@@ -293,6 +306,7 @@ model PaymentRequest {
   approvedBy  User?             @relation("PaymentApprover", fields: [approvedById], references: [id], onDelete: SetNull)
   cancelledBy User?             @relation("PaymentCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
   auditLogs   PaymentAuditLog[]
+  workLogs    WorkLog[]
 
   @@index([clientId, status, createdAt])
   @@index([status, createdAt])
@@ -318,4 +332,33 @@ model PaymentAuditLog {
   @@index([paymentRequestId, createdAt])
   @@index([targetUserId, createdAt])
   @@index([createdAt])
+}
+
+model WorkLog {
+  id               String     @id @default(uuid()) @db.Uuid
+  mode             WorkMode   @default(ONLINE)
+  status           WorkStatus @default(PENDING)
+  employeeId       String     @db.Uuid
+  clientId         String?    @db.Uuid
+  customerName     String     @db.VarChar(120)
+  vehicleNumber    String     @db.VarChar(40)
+  customerContact  String     @db.VarChar(32)
+  services         String[]
+  otherServiceNote String?    @db.VarChar(255)
+  amountInr        Decimal    @db.Decimal(12, 2)
+  isPaid           Boolean    @default(false)
+  paidAt           DateTime?
+  paymentRequestId String?    @db.Uuid
+  completedAt      DateTime?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  employee       User            @relation("WorkEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  client         User?           @relation("WorkClient", fields: [clientId], references: [id], onDelete: SetNull)
+  paymentRequest PaymentRequest? @relation(fields: [paymentRequestId], references: [id], onDelete: SetNull)
+
+  @@index([mode, status, createdAt])
+  @@index([employeeId, createdAt])
+  @@index([clientId, status, paymentRequestId])
+  @@index([paymentRequestId])
 }

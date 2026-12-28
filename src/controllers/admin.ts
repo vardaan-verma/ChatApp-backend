@@ -42,10 +42,19 @@ export const listClients = async (
   try {
     const search =
       typeof req.query?.search === "string" ? req.query.search.trim() : "";
+    const roleParam =
+      typeof req.query?.role === "string" ? req.query.role.trim().toUpperCase() : "";
+
+    const roleFilter =
+      roleParam === "EMPLOYEE"
+        ? { role: "EMPLOYEE" as const }
+        : roleParam === "ALL"
+          ? { role: { in: ["CLIENT" as const, "EMPLOYEE" as const] } }
+          : { role: "CLIENT" as const };
 
     const clients = await prisma.user.findMany({
       where: {
-        role: "CLIENT",
+        ...roleFilter,
         ...(search
           ? {
               OR: [
@@ -147,6 +156,10 @@ export const createClient = async (
       throw new ApiError(400, "Invalid avatar ID.");
     }
 
+    const requestedRole =
+      typeof req.body?.role === "string" ? req.body.role.trim().toUpperCase() : "CLIENT";
+    const targetRole = requestedRole === "EMPLOYEE" ? "EMPLOYEE" : "CLIENT";
+
     const created = await prisma.$transaction(async (tx) => {
       const assignedAvatarId =
         requestedAvatarId || (await pickNextClientAvatarId(tx));
@@ -156,7 +169,7 @@ export const createClient = async (
           displayName: rawDisplayName || null,
           avatarId: assignedAvatarId,
           passwordHash,
-          role: "CLIENT",
+          role: targetRole,
           status: "ACTIVE",
         },
         select: {
@@ -178,7 +191,7 @@ export const createClient = async (
           user: created,
           initialPassword: plainPassword,
         },
-        "Client account created.",
+        targetRole === "EMPLOYEE" ? "Employee account created." : "Client account created.",
       ),
     );
   } catch (error) {
@@ -205,8 +218,8 @@ export const updateClientAvatar = async (
     }
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role !== "CLIENT") {
-      throw new ApiError(404, "Client account not found.");
+    if (!target || target.role === "ADMIN") {
+      throw new ApiError(404, "User account not found.");
     }
 
     const updated = await prisma.user.update({
@@ -260,8 +273,8 @@ export const suspendClient = async (
     assertValidUuid(id);
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role !== "CLIENT") {
-      throw new ApiError(404, "Client account not found.");
+    if (!target || target.role === "ADMIN") {
+      throw new ApiError(404, "User account not found.");
     }
 
     const updated = await prisma.user.update({
@@ -305,8 +318,8 @@ export const reactivateClient = async (
     assertValidUuid(id);
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role !== "CLIENT") {
-      throw new ApiError(404, "Client account not found.");
+    if (!target || target.role === "ADMIN") {
+      throw new ApiError(404, "User account not found.");
     }
 
     const updated = await prisma.user.update({
@@ -340,8 +353,8 @@ export const resetClientPassword = async (
     assertValidUuid(id);
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role !== "CLIENT") {
-      throw new ApiError(404, "Client account not found.");
+    if (!target || target.role === "ADMIN") {
+      throw new ApiError(404, "User account not found.");
     }
 
     const suppliedPassword =
@@ -397,8 +410,8 @@ export const deleteClient = async (
     assertValidUuid(id);
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role !== "CLIENT") {
-      throw new ApiError(404, "Client account not found.");
+    if (!target || target.role === "ADMIN") {
+      throw new ApiError(404, "User account not found.");
     }
 
     const io = req.app.get("io") as SocketIOServer | undefined;
@@ -477,8 +490,8 @@ export const ringClient = async (
       select: { id: true, userId: true, displayName: true, role: true, status: true },
     });
 
-    if (!target || target.role !== "CLIENT") {
-      throw new ApiError(404, "Client account not found.");
+    if (!target || target.role === "ADMIN") {
+      throw new ApiError(404, "User account not found.");
     }
     if (target.status !== "ACTIVE") {
       throw new ApiError(400, "Cannot ring a suspended client.");

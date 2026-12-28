@@ -1,0 +1,919 @@
+import type { Request, Response, NextFunction } from "express";
+import type { Server as SocketIOServer } from "socket.io";
+import { Prisma } from "@prisma/client";
+import { prisma } from "../database/prisma.js";
+import ApiError from "../utils/ApiError.js";
+import { ApiResponse } from "../utils/ApiResponse.js";
+import { resolveCustomAvatarUrl } from "../utils/avatars.js";
+import { ChatEventEnum } from "../utils/constants.js";
+import { userRoom } from "../utils/conversationAuth.js";
+import { sendPushToUsers } from "../services/fcm.js";
+import {
+  emitPaymentUpdate,
+  paymentInclude,
+  serializePayment,
+} from "./payment.js";
+
+export const WORK_SERVICES = [
+  "Insurance",
+  "PUC Certificate",
+  "Phone Number Update",
+  "Others",
+] as const;
+
+const ALLOWED_SERVICE_SET = new Set<string>(WORK_SERVICES);
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function assertValidUuid(id: string, label = "ID"): void {
+  if (!UUID_REGEX.test(id)) {
+    throw new ApiError(400, `Invalid ${label} format.`);
+  }
+}
+
+function parsePositiveAmount(raw: unknown): number {
+  const num =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string"
+        ? Number(raw.trim())
+        : NaN;
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new ApiError(400, "Amount must be a positive number.");
+  }
+  const rounded = Math.round(num * 100) / 100;
+  if (rounded > 10000000) {
+    throw new ApiError(400, "Amount exceeds maximum allowed limit.");
+  }
+  return rounded;
+}
+
+function parseServices(rawServices: unknown, rawOtherNote: unknown): {
+  services: string[];
+  otherServiceNote: string | null;
+} {
+  if (!Array.isArray(rawServices) || rawServices.length === 0) {
+    throw new ApiError(400, "Please select at least one service.");
+  }
+  const cleaned = Array.from(
+    new Set(
+      rawServices
+        .filter((s): s is string => typeof s === "string")
+        .map((s) => s.trim())
+        .filter((s) => ALLOWED_SERVICE_SET.has(s)),
+    ),
+  );
+  if (cleaned.length === 0) {
+    throw new ApiError(400, "Please select valid services.");
+  }
+
+  const hasOthers = cleaned.includes("Others");
+  const note =
+    typeof rawOtherNote === "string" ? rawOtherNote.trim().slice(0, 255) : "";
+  if (hasOthers && !note) {
+    throw new ApiError(
+      400,
+      "Please specify the service details when 'Others' is selected.",
+    );
+  }
+
+  return {
+    services: cleaned,
+    otherServiceNote: hasOthers ? note : null,
+  };
+}
+
+/**
+ * Computes UTC Date range for a calendar day in IST (+05:30).
+ * Defaults to current IST day if dateStr is omitted.
+ */
+function getIstDayRange(dateStr?: string): {
+  dateKey: string;
+  start: Date;
+  end: Date;
+} {
+  const IST_OFFSET_MS = 330 * 60 * 1000;
+  let targetYmd: string;
+  if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+    targetYmd = dateStr.trim();
+  } else {
+    const nowIst = new Date(Date.now() + IST_OFFSET_MS);
+    targetYmd = nowIst.toISOString().slice(0, 10);
+  }
+
+  const [y, m, d] = targetYmd.split("-").map(Number);
+  const startUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0) - IST_OFFSET_MS;
+  const endUtcMs = startUtcMs + 24 * 60 * 60 * 1000;
+
+  return {
+    dateKey: targetYmd,
+    start: new Date(startUtcMs),
+    end: new Date(endUtcMs),
+  };
+}
+
+const workInclude = {
+  employee: {
+    select: {
+      id: true,
+      userId: true,
+      displayName: true,
+    },
+  },
+  client: {
+    select: {
+      id: true,
+      userId: true,
+      displayName: true,
+      avatarId: true,
+      customAvatarKey: true,
+      customAvatarVersion: true,
+    },
+  },
+  paymentRequest: {
+    select: {
+      id: true,
+      status: true,
+      amountInr: true,
+    },
+  },
+} satisfies Prisma.WorkLogInclude;
+
+type PopulatedWork = Prisma.WorkLogGetPayload<{ include: typeof workInclude }>;
+
+function serializeWork(w: PopulatedWork) {
+  return {
+    id: w.id,
+    mode: w.mode,
+    status: w.status,
+    employeeId: w.employeeId,
+    employeeUserId: w.employee.userId,
+    employeeName: w.employee.displayName || w.employee.userId,
+    clientId: w.clientId,
+    clientUserId: w.client?.userId ?? null,
+    clientName: w.client
+      ? w.client.displayName || w.client.userId
+      : null,
+    clientAvatarId: w.client?.avatarId ?? null,
+    clientAvatarUrl: w.client
+      ? resolveCustomAvatarUrl({
+          id: w.client.id,
+          customAvatarKey: w.client.customAvatarKey,
+          customAvatarVersion: w.client.customAvatarVersion,
+        })
+      : null,
+    customerName: w.customerName,
+    vehicleNumber: w.vehicleNumber,
+    customerContact: w.customerContact,
+    services: w.services,
+    otherServiceNote: w.otherServiceNote,
+    amountInr: Number(w.amountInr.toString()),
+    isPaid: w.isPaid,
+    paidAt: w.paidAt ? w.paidAt.toISOString() : null,
+    paymentRequestId: w.paymentRequestId,
+    paymentStatus: w.paymentRequest?.status ?? null,
+    completedAt: w.completedAt ? w.completedAt.toISOString() : null,
+    createdAt: w.createdAt.toISOString(),
+    updatedAt: w.updatedAt.toISOString(),
+  };
+}
+
+async function notifyWorkCompleted(
+  req: Request,
+  serialized: ReturnType<typeof serializeWork>,
+): Promise<void> {
+  const io = req.app.get("io") as SocketIOServer | undefined;
+  if (io) {
+    io.to("admins").emit(ChatEventEnum.WORK_UPDATED_EVENT, {
+      eventType: "WORK_COMPLETED",
+      work: serialized,
+    });
+    if (serialized.clientId) {
+      io.to(userRoom(serialized.clientId)).emit(
+        ChatEventEnum.WORK_UPDATED_EVENT,
+        {
+          eventType: "WORK_COMPLETED",
+          work: serialized,
+        },
+      );
+    }
+  }
+
+  const admins = await prisma.user.findMany({
+    where: { role: "ADMIN", status: "ACTIVE" },
+    select: { id: true },
+  });
+  const adminIds = admins.map((a) => a.id);
+  const serviceSummary = serialized.services.join(", ");
+
+  if (adminIds.length > 0) {
+    const clientPart = serialized.clientName
+      ? ` for ${serialized.clientName}`
+      : " (Offline)";
+    void sendPushToUsers(adminIds, {
+      title: `Work Done by ${serialized.employeeName}`,
+      body: `${serialized.customerName} (${serialized.vehicleNumber})${clientPart} — ${serviceSummary} • ₹${serialized.amountInr}`,
+      data: {
+        type: "work_completed",
+        workId: serialized.id,
+        clientId: serialized.clientId || "",
+      },
+    });
+  }
+
+  if (serialized.mode === "ONLINE" && serialized.clientId) {
+    void sendPushToUsers([serialized.clientId], {
+      title: "Work Completed",
+      body: `${serialized.vehicleNumber} (${serviceSummary}) is marked done by ${serialized.employeeName}.`,
+      data: {
+        type: "work_completed",
+        workId: serialized.id,
+      },
+    });
+  }
+}
+
+export const getWorkServices = async (_req: Request, res: Response) => {
+  res
+    .status(200)
+    .json(
+      new ApiResponse(
+        200,
+        { services: WORK_SERVICES },
+        "Work services retrieved.",
+      ),
+    );
+};
+
+export const listClientsForWork = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const clients = await prisma.user.findMany({
+      where: { role: "CLIENT", status: "ACTIVE" },
+      orderBy: [{ displayName: "asc" }, { userId: "asc" }],
+      select: {
+        id: true,
+        userId: true,
+        displayName: true,
+        avatarId: true,
+        customAvatarKey: true,
+        customAvatarVersion: true,
+      },
+    });
+
+    const formatted = clients.map(
+      ({ customAvatarKey, customAvatarVersion, ...rest }) => ({
+        ...rest,
+        avatarUrl: resolveCustomAvatarUrl({
+          id: rest.id,
+          customAvatarKey,
+          customAvatarVersion,
+        }),
+      }),
+    );
+
+    res
+      .status(200)
+      .json(
+        new ApiResponse(200, { clients: formatted }, "Active clients listed."),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const registerWork = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+
+    const rawMode =
+      typeof req.body?.mode === "string"
+        ? req.body.mode.trim().toUpperCase()
+        : "";
+    if (rawMode !== "ONLINE" && rawMode !== "OFFLINE") {
+      throw new ApiError(400, "Work mode must be ONLINE or OFFLINE.");
+    }
+
+    let clientId: string | null = null;
+    if (rawMode === "ONLINE") {
+      const rawClientId =
+        typeof req.body?.clientId === "string" ? req.body.clientId.trim() : "";
+      if (!rawClientId) {
+        throw new ApiError(400, "Please select a client for Online work.");
+      }
+      assertValidUuid(rawClientId, "client ID");
+      const client = await prisma.user.findUnique({
+        where: { id: rawClientId },
+        select: { id: true, role: true, status: true },
+      });
+      if (!client || client.role !== "CLIENT") {
+        throw new ApiError(404, "Selected client was not found.");
+      }
+      if (client.status !== "ACTIVE") {
+        throw new ApiError(400, "Selected client account is suspended.");
+      }
+      clientId = client.id;
+    }
+
+    const customerName =
+      typeof req.body?.customerName === "string"
+        ? req.body.customerName.trim().slice(0, 120)
+        : "";
+    if (!customerName) {
+      throw new ApiError(400, "Customer name is required.");
+    }
+
+    const vehicleNumber =
+      typeof req.body?.vehicleNumber === "string"
+        ? req.body.vehicleNumber.trim().toUpperCase().slice(0, 40)
+        : "";
+    if (!vehicleNumber) {
+      throw new ApiError(400, "Vehicle / registration number is required.");
+    }
+
+    const customerContact =
+      typeof req.body?.customerContact === "string"
+        ? req.body.customerContact.trim().slice(0, 32)
+        : "";
+    if (!customerContact) {
+      throw new ApiError(400, "Customer contact detail is required.");
+    }
+
+    const { services, otherServiceNote } = parseServices(
+      req.body?.services,
+      req.body?.otherServiceNote,
+    );
+    const amountInr = parsePositiveAmount(req.body?.amountInr);
+
+    const markDone = Boolean(req.body?.markDone);
+    const isPaid = rawMode === "OFFLINE" ? Boolean(req.body?.isPaid) : false;
+    const now = new Date();
+
+    const created = await prisma.workLog.create({
+      data: {
+        mode: rawMode,
+        status: markDone ? "DONE" : "PENDING",
+        employeeId: req.user.id,
+        clientId,
+        customerName,
+        vehicleNumber,
+        customerContact,
+        services,
+        otherServiceNote,
+        amountInr: new Prisma.Decimal(amountInr),
+        isPaid,
+        paidAt: isPaid ? now : null,
+        completedAt: markDone ? now : null,
+      },
+      include: workInclude,
+    });
+
+    const serialized = serializeWork(created);
+    if (markDone) {
+      await notifyWorkCompleted(req, serialized);
+    } else {
+      const io = req.app.get("io") as SocketIOServer | undefined;
+      io?.to("admins").emit(ChatEventEnum.WORK_UPDATED_EVENT, {
+        eventType: "WORK_CREATED",
+        work: serialized,
+      });
+    }
+
+    res
+      .status(201)
+      .json(new ApiResponse(201, { work: serialized }, "Work registered."));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listMyWorks = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+
+    const rawMode =
+      typeof req.query?.mode === "string"
+        ? req.query.mode.trim().toUpperCase()
+        : "";
+    const rawStatus =
+      typeof req.query?.status === "string"
+        ? req.query.status.trim().toUpperCase()
+        : "";
+    const rawDate =
+      typeof req.query?.date === "string" ? req.query.date.trim() : "";
+
+    const where: Prisma.WorkLogWhereInput = {
+      ...(req.user.role === "ADMIN" ? {} : { employeeId: req.user.id }),
+      ...(rawMode === "ONLINE" || rawMode === "OFFLINE"
+        ? { mode: rawMode }
+        : {}),
+      ...(rawStatus === "PENDING" || rawStatus === "DONE"
+        ? { status: rawStatus }
+        : {}),
+    };
+
+    if (rawDate.toUpperCase() !== "ALL") {
+      const { start, end } = getIstDayRange(rawDate || undefined);
+      where.createdAt = { gte: start, lt: end };
+    }
+
+    const rows = await prisma.workLog.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      include: workInclude,
+      take: 200,
+    });
+
+    res
+      .status(200)
+      .json(
+        new ApiResponse(
+          200,
+          { works: rows.map(serializeWork) },
+          "Works retrieved.",
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const markWorkDone = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { id } = req.params;
+    assertValidUuid(id, "work ID");
+
+    const existing = await prisma.workLog.findUnique({ where: { id } });
+    if (!existing) throw new ApiError(404, "Work entry not found.");
+
+    if (req.user.role !== "ADMIN" && existing.employeeId !== req.user.id) {
+      throw new ApiError(403, "You can only update your own work entries.");
+    }
+    if (existing.status === "DONE") {
+      const populated = await prisma.workLog.findUniqueOrThrow({
+        where: { id },
+        include: workInclude,
+      });
+      res
+        .status(200)
+        .json(
+          new ApiResponse(
+            200,
+            { work: serializeWork(populated) },
+            "Work already marked as done.",
+          ),
+        );
+      return;
+    }
+
+    const updated = await prisma.workLog.update({
+      where: { id },
+      data: {
+        status: "DONE",
+        completedAt: new Date(),
+      },
+      include: workInclude,
+    });
+
+    const serialized = serializeWork(updated);
+    await notifyWorkCompleted(req, serialized);
+
+    res
+      .status(200)
+      .json(
+        new ApiResponse(200, { work: serialized }, "Work marked as done."),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const markOfflineWorkPaid = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+    const { id } = req.params;
+    assertValidUuid(id, "work ID");
+
+    const existing = await prisma.workLog.findUnique({ where: { id } });
+    if (!existing) throw new ApiError(404, "Work entry not found.");
+
+    if (req.user.role !== "ADMIN" && existing.employeeId !== req.user.id) {
+      throw new ApiError(403, "You can only update your own work entries.");
+    }
+    if (existing.mode !== "OFFLINE") {
+      throw new ApiError(
+        400,
+        "Only offline works can be marked paid by an employee.",
+      );
+    }
+
+    const hasAmount = req.body?.amountInr !== undefined;
+    const nextAmount = hasAmount
+      ? new Prisma.Decimal(parsePositiveAmount(req.body.amountInr))
+      : existing.amountInr;
+
+    const updated = await prisma.workLog.update({
+      where: { id },
+      data: {
+        amountInr: nextAmount,
+        isPaid: true,
+        paidAt: new Date(),
+      },
+      include: workInclude,
+    });
+
+    const serialized = serializeWork(updated);
+    const io = req.app.get("io") as SocketIOServer | undefined;
+    io?.to("admins").emit(ChatEventEnum.WORK_UPDATED_EVENT, {
+      eventType: "OFFLINE_PAID",
+      work: serialized,
+    });
+
+    res
+      .status(200)
+      .json(
+        new ApiResponse(
+          200,
+          { work: serialized },
+          "Offline work marked as paid.",
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getAdminTodayWorks = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const rawDate =
+      typeof req.query?.date === "string" ? req.query.date.trim() : "";
+    const employeeIdParam =
+      typeof req.query?.employeeId === "string"
+        ? req.query.employeeId.trim()
+        : "";
+    if (employeeIdParam) {
+      assertValidUuid(employeeIdParam, "employee ID");
+    }
+
+    const isAllDates = rawDate.toUpperCase() === "ALL";
+    const { dateKey, start, end } = getIstDayRange(
+      isAllDates ? undefined : rawDate || undefined,
+    );
+
+    const rows = await prisma.workLog.findMany({
+      where: {
+        ...(isAllDates ? {} : { createdAt: { gte: start, lt: end } }),
+        ...(employeeIdParam ? { employeeId: employeeIdParam } : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      include: workInclude,
+      take: 500,
+    });
+
+    const serialized = rows.map(serializeWork);
+
+    // Group ONLINE works per Client
+    const clientMap = new Map<
+      string,
+      {
+        clientId: string;
+        clientUserId: string;
+        clientName: string;
+        clientAvatarId: string | null;
+        clientAvatarUrl: string | null;
+        totalWorksCount: number;
+        doneCount: number;
+        pendingCount: number;
+        unbilledDoneCount: number;
+        unbilledTotalAmountInr: number;
+        billedTotalAmountInr: number;
+        totalAmountInr: number;
+        latestAt: string;
+        works: ReturnType<typeof serializeWork>[];
+      }
+    >();
+
+    // Per-employee summary
+    const empMap = new Map<
+      string,
+      {
+        employeeId: string;
+        employeeUserId: string;
+        employeeName: string;
+        clientIds: Set<string>;
+        onlineDoneCount: number;
+        onlinePendingCount: number;
+        offlineCount: number;
+        onlineTotalInr: number;
+        offlinePaidTotalInr: number;
+      }
+    >();
+
+    const offlineWorks: ReturnType<typeof serializeWork>[] = [];
+
+    for (const w of serialized) {
+      let empEntry = empMap.get(w.employeeId);
+      if (!empEntry) {
+        empEntry = {
+          employeeId: w.employeeId,
+          employeeUserId: w.employeeUserId,
+          employeeName: w.employeeName,
+          clientIds: new Set<string>(),
+          onlineDoneCount: 0,
+          onlinePendingCount: 0,
+          offlineCount: 0,
+          onlineTotalInr: 0,
+          offlinePaidTotalInr: 0,
+        };
+        empMap.set(w.employeeId, empEntry);
+      }
+
+      if (w.mode === "OFFLINE") {
+        offlineWorks.push(w);
+        empEntry.offlineCount += 1;
+        if (w.isPaid) {
+          empEntry.offlinePaidTotalInr += w.amountInr;
+        }
+        continue;
+      }
+
+      if (w.clientId) {
+        empEntry.clientIds.add(w.clientId);
+      }
+      if (w.status === "DONE") {
+        empEntry.onlineDoneCount += 1;
+        empEntry.onlineTotalInr += w.amountInr;
+      } else {
+        empEntry.onlinePendingCount += 1;
+      }
+
+      if (!w.clientId) continue;
+
+      let group = clientMap.get(w.clientId);
+      if (!group) {
+        group = {
+          clientId: w.clientId,
+          clientUserId: w.clientUserId || "Client",
+          clientName: w.clientName || w.clientUserId || "Client",
+          clientAvatarId: w.clientAvatarId,
+          clientAvatarUrl: w.clientAvatarUrl,
+          totalWorksCount: 0,
+          doneCount: 0,
+          pendingCount: 0,
+          unbilledDoneCount: 0,
+          unbilledTotalAmountInr: 0,
+          billedTotalAmountInr: 0,
+          totalAmountInr: 0,
+          latestAt: w.createdAt,
+          works: [],
+        };
+        clientMap.set(w.clientId, group);
+      }
+
+      group.works.push(w);
+      group.totalWorksCount += 1;
+      group.totalAmountInr += w.amountInr;
+      if (w.status === "DONE") {
+        group.doneCount += 1;
+        if (w.paymentRequestId) {
+          group.billedTotalAmountInr += w.amountInr;
+        } else {
+          group.unbilledDoneCount += 1;
+          group.unbilledTotalAmountInr += w.amountInr;
+        }
+      } else {
+        group.pendingCount += 1;
+      }
+      if (w.createdAt > group.latestAt) {
+        group.latestAt = w.createdAt;
+      }
+    }
+
+    const onlineByClient = Array.from(clientMap.values()).sort((a, b) => {
+      if (b.unbilledTotalAmountInr !== a.unbilledTotalAmountInr) {
+        return b.unbilledTotalAmountInr - a.unbilledTotalAmountInr;
+      }
+      return b.latestAt.localeCompare(a.latestAt);
+    });
+
+    const employeeSummary = Array.from(empMap.values()).map(
+      ({ clientIds, ...rest }) => ({
+        ...rest,
+        clientsServedCount: clientIds.size,
+      }),
+    );
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          date: isAllDates ? "ALL" : dateKey,
+          onlineByClient,
+          offlineWorks,
+          employeeSummary,
+        },
+        "Today's works retrieved.",
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const askPaymentForClientWorks = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+
+    const clientId =
+      typeof req.body?.clientId === "string" ? req.body.clientId.trim() : "";
+    assertValidUuid(clientId, "client ID");
+
+    const requestedWorkIds = Array.isArray(req.body?.workIds)
+      ? req.body.workIds
+          .filter((id: unknown): id is string => typeof id === "string")
+          .map((id: string) => id.trim())
+          .filter((id: string) => UUID_REGEX.test(id))
+      : [];
+
+    const rawDate =
+      typeof req.body?.date === "string" ? req.body.date.trim() : "";
+    const dateFilter =
+      rawDate && rawDate.toUpperCase() !== "ALL"
+        ? getIstDayRange(rawDate)
+        : null;
+
+    const customRemarks =
+      typeof req.body?.remarks === "string" ? req.body.remarks.trim() : "";
+
+    const client = await prisma.user.findUnique({
+      where: { id: clientId },
+      select: {
+        id: true,
+        userId: true,
+        displayName: true,
+        role: true,
+        status: true,
+      },
+    });
+    if (!client || client.role !== "CLIENT") {
+      throw new ApiError(404, "Client account not found.");
+    }
+    if (client.status !== "ACTIVE") {
+      throw new ApiError(
+        400,
+        "Cannot request payment from a suspended client.",
+      );
+    }
+
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const unbilledWorks = await tx.workLog.findMany({
+          where: {
+            clientId,
+            mode: "ONLINE",
+            status: "DONE",
+            paymentRequestId: null,
+            ...(requestedWorkIds.length > 0
+              ? { id: { in: requestedWorkIds } }
+              : {}),
+            ...(dateFilter
+              ? { createdAt: { gte: dateFilter.start, lt: dateFilter.end } }
+              : {}),
+          },
+          orderBy: { createdAt: "asc" },
+        });
+
+        if (unbilledWorks.length === 0) {
+          throw new ApiError(
+            400,
+            "No completed unbilled works found for this client.",
+          );
+        }
+
+        const totalDecimal = unbilledWorks.reduce(
+          (sum, w) => sum.plus(w.amountInr),
+          new Prisma.Decimal(0),
+        );
+        if (totalDecimal.lte(0)) {
+          throw new ApiError(400, "Total payment amount must be positive.");
+        }
+
+        const summaryText = unbilledWorks
+          .map((w) => {
+            const svc = w.services
+              .map((s) =>
+                s === "Others" && w.otherServiceNote
+                  ? w.otherServiceNote
+                  : s,
+              )
+              .join("+");
+            return `${w.vehicleNumber} (${svc}) ₹${Number(w.amountInr.toString())}`;
+          })
+          .join(", ");
+
+        const autoRemarks = `${unbilledWorks.length} work${unbilledWorks.length > 1 ? "s" : ""}: ${summaryText}`;
+        const remarks = (customRemarks || autoRemarks).slice(0, 500);
+
+        const activeQr = await tx.paymentQRCode.findFirst({
+          where: { isActive: true, isArchived: false },
+          select: { id: true },
+        });
+
+        const created = await tx.paymentRequest.create({
+          data: {
+            clientId,
+            clientUserIdSnapshot: client.userId,
+            clientDisplayNameSnapshot: client.displayName || client.userId,
+            amountInr: totalDecimal,
+            remarks,
+            status: "PENDING",
+            qrCodeId: activeQr?.id || null,
+            createdById: req.user!.id,
+          },
+          include: paymentInclude,
+        });
+
+        await tx.workLog.updateMany({
+          where: { id: { in: unbilledWorks.map((w) => w.id) } },
+          data: { paymentRequestId: created.id },
+        });
+
+        await tx.paymentAuditLog.create({
+          data: {
+            action: "PAYMENT_ASSIGNED",
+            actorId: req.user!.id,
+            actorUserId: req.user!.userId,
+            targetUserId: clientId,
+            paymentRequestId: created.id,
+            amountInr: created.amountInr,
+            details: `Requested payment of ₹${created.amountInr.toFixed(2)} for ${unbilledWorks.length} work(s) from ${client.userId}`,
+          },
+        });
+
+        return { created, billedCount: unbilledWorks.length };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    const formatted = serializePayment(result.created);
+    emitPaymentUpdate(req, clientId, "PAYMENT_ASSIGNED", formatted);
+
+    const io = req.app.get("io") as SocketIOServer | undefined;
+    io?.to("admins").emit(ChatEventEnum.WORK_UPDATED_EVENT, {
+      eventType: "PAYMENT_REQUESTED",
+      clientId,
+      paymentRequestId: formatted.id,
+    });
+
+    res.status(201).json(
+      new ApiResponse(
+        201,
+        {
+          payment: formatted,
+          billedWorksCount: result.billedCount,
+        },
+        "Payment request sent to client.",
+      ),
+    );
+  } catch (error) {
+    const errCode = (error as { code?: string })?.code;
+    if (errCode === "P2034") {
+      return next(
+        new ApiError(
+          409,
+          "Concurrent billing conflict. Please try again.",
+        ),
+      );
+    }
+    next(error);
+  }
+};

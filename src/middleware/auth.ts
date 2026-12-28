@@ -65,6 +65,23 @@ export const requireAdmin = (
 };
 
 /**
+ * Requires the authenticated user to be an EMPLOYEE or ADMIN.
+ */
+export const requireEmployeeOrAdmin = (
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+) => {
+  if (!req.user) {
+    return next(new ApiError(401, "Authentication required."));
+  }
+  if (req.user.role !== "EMPLOYEE" && req.user.role !== "ADMIN") {
+    return next(new ApiError(403, "Employee or administrator access required."));
+  }
+  next();
+};
+
+/**
  * CSRF protection for cookie-authenticated state-changing requests.
  * Verifies the Origin (or Referer) header against configured CLIENT_URL origins.
  */

@@ -23,7 +23,7 @@ async function emitAvatarUpdate(
     userId: string;
     avatarId: string | null;
     avatarUrl: string | null;
-    role: "ADMIN" | "CLIENT";
+    role: "ADMIN" | "EMPLOYEE" | "CLIENT";
   },
 ): Promise<void> {
   const io = req.app.get("io") as SocketIOServer | undefined;

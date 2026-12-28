@@ -228,8 +228,8 @@ export const getOrCreateDirectConversation = async (
         where: { id: requestedClientId },
         select: { id: true, role: true, status: true },
       });
-      if (!client || client.role !== "CLIENT") {
-        throw new ApiError(404, "Client user not found.");
+      if (!client || client.role === "ADMIN") {
+        throw new ApiError(404, "User not found.");
       }
 
       adminId = req.user.id;
@@ -447,7 +447,7 @@ export const createGroupConversation = async (
     const validClients = await prisma.user.findMany({
       where: {
         id: { in: uniqueClientIds },
-        role: "CLIENT",
+        role: { in: ["CLIENT", "EMPLOYEE"] },
         status: "ACTIVE",
       },
       select: { id: true },
@@ -636,7 +636,7 @@ export const addGroupMembers = async (
     }
 
     const validClients = await prisma.user.findMany({
-      where: { id: { in: newIds }, role: "CLIENT", status: "ACTIVE" },
+      where: { id: { in: newIds }, role: { in: ["CLIENT", "EMPLOYEE"] }, status: "ACTIVE" },
       select: { id: true },
     });
     if (validClients.length !== newIds.length) {
@@ -891,7 +891,7 @@ export const ringConversation = async (
     const activeClients = await prisma.user.findMany({
       where: {
         id: { in: memberIds },
-        role: "CLIENT",
+        role: { in: ["CLIENT", "EMPLOYEE"] },
         status: "ACTIVE",
       },
       select: { id: true },

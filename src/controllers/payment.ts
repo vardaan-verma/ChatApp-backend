@@ -63,7 +63,7 @@ function serializeQr(
   };
 }
 
-function serializePayment(p: {
+export function serializePayment(p: {
   id: string;
   clientId: string | null;
   clientUserIdSnapshot: string;
@@ -120,7 +120,7 @@ function serializePayment(p: {
   };
 }
 
-const paymentInclude = {
+export const paymentInclude = {
   client: {
     select: {
       id: true,
@@ -138,7 +138,7 @@ const paymentInclude = {
   },
 };
 
-function emitPaymentUpdate(
+export function emitPaymentUpdate(
   req: Request,
   clientId: string | null,
   eventType: string,
