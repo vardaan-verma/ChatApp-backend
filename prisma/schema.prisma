@@ -346,6 +346,9 @@ model WorkLog {
   services         String[]
   otherServiceNote String?    @db.VarChar(255)
   amountInr        Decimal    @db.Decimal(12, 2)
+  upiAmountInr     Decimal    @default(0) @db.Decimal(12, 2)
+  cashAmountInr    Decimal    @default(0) @db.Decimal(12, 2)
+  batchId          String?    @db.Uuid
   isPaid           Boolean    @default(false)
   paidAt           DateTime?
   paymentRequestId String?    @db.Uuid

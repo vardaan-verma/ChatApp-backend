@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import type { Server as SocketIOServer } from "socket.io";
+import crypto from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../database/prisma.js";
 import ApiError from "../utils/ApiError.js";
@@ -30,6 +31,24 @@ function assertValidUuid(id: string, label = "ID"): void {
   if (!UUID_REGEX.test(id)) {
     throw new ApiError(400, `Invalid ${label} format.`);
   }
+}
+
+function parseNonNegativeAmount(raw: unknown, label = "Amount"): number {
+  if (raw === undefined || raw === null || raw === "") return 0;
+  const num =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string"
+        ? Number(raw.trim())
+        : NaN;
+  if (!Number.isFinite(num) || num < 0) {
+    throw new ApiError(400, `${label} must be 0 or greater.`);
+  }
+  const rounded = Math.round(num * 100) / 100;
+  if (rounded > 10000000) {
+    throw new ApiError(400, `${label} exceeds maximum allowed limit.`);
+  }
+  return rounded;
 }
 
 function parsePositiveAmount(raw: unknown): number {
@@ -145,6 +164,7 @@ type PopulatedWork = Prisma.WorkLogGetPayload<{ include: typeof workInclude }>;
 function serializeWork(w: PopulatedWork) {
   return {
     id: w.id,
+    batchId: w.batchId,
     mode: w.mode,
     status: w.status,
     employeeId: w.employeeId,
@@ -152,9 +172,7 @@ function serializeWork(w: PopulatedWork) {
     employeeName: w.employee.displayName || w.employee.userId,
     clientId: w.clientId,
     clientUserId: w.client?.userId ?? null,
-    clientName: w.client
-      ? w.client.displayName || w.client.userId
-      : null,
+    clientName: w.client ? w.client.displayName || w.client.userId : null,
     clientAvatarId: w.client?.avatarId ?? null,
     clientAvatarUrl: w.client
       ? resolveCustomAvatarUrl({
@@ -169,6 +187,8 @@ function serializeWork(w: PopulatedWork) {
     services: w.services,
     otherServiceNote: w.otherServiceNote,
     amountInr: Number(w.amountInr.toString()),
+    upiAmountInr: Number(w.upiAmountInr.toString()),
+    cashAmountInr: Number(w.cashAmountInr.toString()),
     isPaid: w.isPaid,
     paidAt: w.paidAt ? w.paidAt.toISOString() : null,
     paymentRequestId: w.paymentRequestId,
@@ -179,24 +199,27 @@ function serializeWork(w: PopulatedWork) {
   };
 }
 
-async function notifyWorkCompleted(
+async function notifyWorksCompleted(
   req: Request,
-  serialized: ReturnType<typeof serializeWork>,
+  works: ReturnType<typeof serializeWork>[],
 ): Promise<void> {
+  if (works.length === 0) return;
+  const first = works[0];
+  const totalAmt = works.reduce((s, w) => s + w.amountInr, 0);
+
   const io = req.app.get("io") as SocketIOServer | undefined;
   if (io) {
-    io.to("admins").emit(ChatEventEnum.WORK_UPDATED_EVENT, {
-      eventType: "WORK_COMPLETED",
-      work: serialized,
-    });
-    if (serialized.clientId) {
-      io.to(userRoom(serialized.clientId)).emit(
-        ChatEventEnum.WORK_UPDATED_EVENT,
-        {
+    for (const w of works) {
+      io.to("admins").emit(ChatEventEnum.WORK_UPDATED_EVENT, {
+        eventType: "WORK_COMPLETED",
+        work: w,
+      });
+      if (w.clientId) {
+        io.to(userRoom(w.clientId)).emit(ChatEventEnum.WORK_UPDATED_EVENT, {
           eventType: "WORK_COMPLETED",
-          work: serialized,
-        },
-      );
+          work: w,
+        });
+      }
     }
   }
 
@@ -205,30 +228,37 @@ async function notifyWorkCompleted(
     select: { id: true },
   });
   const adminIds = admins.map((a) => a.id);
-  const serviceSummary = serialized.services.join(", ");
+
+  const summary =
+    works.length === 1
+      ? `${first.customerName} (${first.vehicleNumber}) — ${first.services.join(", ")} • ₹${totalAmt}`
+      : `${works.length} services registered by ${first.employeeName} — Total ₹${totalAmt}`;
 
   if (adminIds.length > 0) {
-    const clientPart = serialized.clientName
-      ? ` for ${serialized.clientName}`
+    const clientPart = first.clientName
+      ? ` for ${first.clientName}`
       : " (Offline)";
     void sendPushToUsers(adminIds, {
-      title: `Work Done by ${serialized.employeeName}`,
-      body: `${serialized.customerName} (${serialized.vehicleNumber})${clientPart} — ${serviceSummary} • ₹${serialized.amountInr}`,
+      title: `Work Done by ${first.employeeName}`,
+      body:
+        works.length === 1
+          ? `${first.customerName} (${first.vehicleNumber})${clientPart} — ${first.services.join(", ")} • ₹${totalAmt}`
+          : `${works.length} works${clientPart} — Total ₹${totalAmt}`,
       data: {
         type: "work_completed",
-        workId: serialized.id,
-        clientId: serialized.clientId || "",
+        workId: first.id,
+        clientId: first.clientId || "",
       },
     });
   }
 
-  if (serialized.mode === "ONLINE" && serialized.clientId) {
-    void sendPushToUsers([serialized.clientId], {
+  if (first.mode === "ONLINE" && first.clientId) {
+    void sendPushToUsers([first.clientId], {
       title: "Work Completed",
-      body: `${serialized.vehicleNumber} (${serviceSummary}) is marked done by ${serialized.employeeName}.`,
+      body: summary,
       data: {
         type: "work_completed",
-        workId: serialized.id,
+        workId: first.id,
       },
     });
   }
@@ -286,6 +316,17 @@ export const listClientsForWork = async (
   }
 };
 
+interface NormalizedItemInput {
+  services: string[];
+  otherServiceNote: string | null;
+  customerName: string;
+  vehicleNumber: string;
+  customerContact: string;
+  amountInr: number;
+  upiAmountInr: number;
+  cashAmountInr: number;
+}
+
 export const registerWork = async (
   req: Request,
   res: Response,
@@ -323,73 +364,171 @@ export const registerWork = async (
       clientId = client.id;
     }
 
-    const customerName =
-      typeof req.body?.customerName === "string"
-        ? req.body.customerName.trim().slice(0, 120)
-        : "";
-    if (!customerName) {
-      throw new ApiError(400, "Customer name is required.");
-    }
-
-    const vehicleNumber =
-      typeof req.body?.vehicleNumber === "string"
-        ? req.body.vehicleNumber.trim().toUpperCase().slice(0, 40)
-        : "";
-    if (!vehicleNumber) {
-      throw new ApiError(400, "Vehicle / registration number is required.");
-    }
-
-    const customerContact =
-      typeof req.body?.customerContact === "string"
-        ? req.body.customerContact.trim().slice(0, 32)
-        : "";
-    if (!customerContact) {
-      throw new ApiError(400, "Customer contact detail is required.");
-    }
-
-    const { services, otherServiceNote } = parseServices(
-      req.body?.services,
-      req.body?.otherServiceNote,
-    );
-    const amountInr = parsePositiveAmount(req.body?.amountInr);
-
     const markDone = Boolean(req.body?.markDone);
-    const isPaid = rawMode === "OFFLINE" ? Boolean(req.body?.isPaid) : false;
-    const now = new Date();
+    const reqIsPaid =
+      rawMode === "OFFLINE" ? Boolean(req.body?.isPaid) : false;
 
-    const created = await prisma.workLog.create({
-      data: {
-        mode: rawMode,
-        status: markDone ? "DONE" : "PENDING",
-        employeeId: req.user.id,
-        clientId,
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : null;
+    const normalizedItems: NormalizedItemInput[] = [];
+
+    const parseOneItem = (src: Record<string, unknown>, idx?: number) => {
+      const prefix = idx !== undefined ? `Service #${idx + 1}: ` : "";
+      const customerName =
+        typeof src.customerName === "string"
+          ? src.customerName.trim().slice(0, 120)
+          : "";
+      if (!customerName) {
+        throw new ApiError(400, `${prefix}Customer name is required.`);
+      }
+
+      const vehicleNumber =
+        typeof src.vehicleNumber === "string"
+          ? src.vehicleNumber.trim().toUpperCase().slice(0, 40)
+          : "";
+      if (!vehicleNumber) {
+        throw new ApiError(
+          400,
+          `${prefix}Vehicle / registration number is required.`,
+        );
+      }
+
+      const customerContact =
+        typeof src.customerContact === "string"
+          ? src.customerContact.trim().slice(0, 32)
+          : "";
+      if (!customerContact) {
+        throw new ApiError(
+          400,
+          `${prefix}Customer contact detail is required.`,
+        );
+      }
+
+      const svcList = Array.isArray(src.services)
+        ? src.services
+        : typeof src.service === "string"
+          ? [src.service]
+          : [];
+      const { services, otherServiceNote } = parseServices(
+        svcList,
+        src.otherServiceNote,
+      );
+
+      let upiAmountInr = 0;
+      let cashAmountInr = 0;
+      let amountInr = 0;
+
+      if (rawMode === "OFFLINE") {
+        const hasSplit =
+          src.upiAmountInr !== undefined || src.cashAmountInr !== undefined;
+        if (hasSplit) {
+          upiAmountInr = parseNonNegativeAmount(
+            src.upiAmountInr,
+            `${prefix}UPI amount`,
+          );
+          cashAmountInr = parseNonNegativeAmount(
+            src.cashAmountInr,
+            `${prefix}Cash amount`,
+          );
+          amountInr = Math.round((upiAmountInr + cashAmountInr) * 100) / 100;
+          if (amountInr <= 0 && src.amountInr !== undefined) {
+            amountInr = parsePositiveAmount(src.amountInr);
+          }
+          if (amountInr <= 0) {
+            throw new ApiError(
+              400,
+              `${prefix}Enter at least a UPI amount or Cash amount.`,
+            );
+          }
+        } else {
+          amountInr = parsePositiveAmount(src.amountInr);
+        }
+      } else {
+        amountInr = parsePositiveAmount(src.amountInr);
+      }
+
+      normalizedItems.push({
+        services,
+        otherServiceNote,
         customerName,
         vehicleNumber,
         customerContact,
-        services,
-        otherServiceNote,
-        amountInr: new Prisma.Decimal(amountInr),
-        isPaid,
-        paidAt: isPaid ? now : null,
-        completedAt: markDone ? now : null,
-      },
-      include: workInclude,
-    });
-
-    const serialized = serializeWork(created);
-    if (markDone) {
-      await notifyWorkCompleted(req, serialized);
-    } else {
-      const io = req.app.get("io") as SocketIOServer | undefined;
-      io?.to("admins").emit(ChatEventEnum.WORK_UPDATED_EVENT, {
-        eventType: "WORK_CREATED",
-        work: serialized,
+        amountInr,
+        upiAmountInr,
+        cashAmountInr,
       });
+    };
+
+    if (rawItems && rawItems.length > 0) {
+      if (rawItems.length > 20) {
+        throw new ApiError(400, "Maximum 20 services per batch.");
+      }
+      rawItems.forEach((it: unknown, idx: number) => {
+        if (!it || typeof it !== "object") {
+          throw new ApiError(400, `Invalid item at position ${idx + 1}.`);
+        }
+        parseOneItem(it as Record<string, unknown>, idx);
+      });
+    } else {
+      parseOneItem((req.body ?? {}) as Record<string, unknown>);
     }
 
-    res
-      .status(201)
-      .json(new ApiResponse(201, { work: serialized }, "Work registered."));
+    const batchId =
+      normalizedItems.length > 1 ? crypto.randomUUID() : null;
+    const now = new Date();
+
+    const createdRows = await prisma.$transaction(
+      normalizedItems.map((item) => {
+        const splitReceived = item.upiAmountInr + item.cashAmountInr > 0;
+        const itemPaid = rawMode === "OFFLINE" && (reqIsPaid || splitReceived);
+        return prisma.workLog.create({
+          data: {
+            batchId,
+            mode: rawMode,
+            status: markDone ? "DONE" : "PENDING",
+            employeeId: req.user!.id,
+            clientId,
+            customerName: item.customerName,
+            vehicleNumber: item.vehicleNumber,
+            customerContact: item.customerContact,
+            services: item.services,
+            otherServiceNote: item.otherServiceNote,
+            amountInr: new Prisma.Decimal(item.amountInr),
+            upiAmountInr: new Prisma.Decimal(item.upiAmountInr),
+            cashAmountInr: new Prisma.Decimal(item.cashAmountInr),
+            isPaid: itemPaid,
+            paidAt: itemPaid ? now : null,
+            completedAt: markDone ? now : null,
+          },
+          include: workInclude,
+        });
+      }),
+    );
+
+    const serializedList = createdRows.map(serializeWork);
+    if (markDone) {
+      await notifyWorksCompleted(req, serializedList);
+    } else {
+      const io = req.app.get("io") as SocketIOServer | undefined;
+      for (const w of serializedList) {
+        io?.to("admins").emit(ChatEventEnum.WORK_UPDATED_EVENT, {
+          eventType: "WORK_CREATED",
+          work: w,
+        });
+      }
+    }
+
+    res.status(201).json(
+      new ApiResponse(
+        201,
+        {
+          work: serializedList[0],
+          works: serializedList,
+        },
+        serializedList.length > 1
+          ? `${serializedList.length} works registered.`
+          : "Work registered.",
+      ),
+    );
   } catch (error) {
     next(error);
   }
@@ -450,6 +589,53 @@ export const listMyWorks = async (
   }
 };
 
+export const listClientWorks = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+
+    const rawStatus =
+      typeof req.query?.status === "string"
+        ? req.query.status.trim().toUpperCase()
+        : "";
+    const rawDate =
+      typeof req.query?.date === "string" ? req.query.date.trim() : "ALL";
+
+    const where: Prisma.WorkLogWhereInput = {
+      mode: "ONLINE",
+      clientId: req.user.id,
+      ...(rawStatus === "PENDING" || rawStatus === "DONE"
+        ? { status: rawStatus }
+        : {}),
+    };
+
+    if (rawDate.toUpperCase() !== "ALL") {
+      const { start, end } = getIstDayRange(rawDate || undefined);
+      where.createdAt = { gte: start, lt: end };
+    }
+
+    const rows = await prisma.workLog.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      include: workInclude,
+      take: 200,
+    });
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        { works: rows.map(serializeWork) },
+        "Client works retrieved.",
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const markWorkDone = async (
   req: Request,
   res: Response,
@@ -493,7 +679,7 @@ export const markWorkDone = async (
     });
 
     const serialized = serializeWork(updated);
-    await notifyWorkCompleted(req, serialized);
+    await notifyWorksCompleted(req, [serialized]);
 
     res
       .status(200)
@@ -528,15 +714,34 @@ export const markOfflineWorkPaid = async (
       );
     }
 
-    const hasAmount = req.body?.amountInr !== undefined;
-    const nextAmount = hasAmount
-      ? new Prisma.Decimal(parsePositiveAmount(req.body.amountInr))
-      : existing.amountInr;
+    const hasSplit =
+      req.body?.upiAmountInr !== undefined ||
+      req.body?.cashAmountInr !== undefined;
+
+    let nextUpi = Number(existing.upiAmountInr.toString());
+    let nextCash = Number(existing.cashAmountInr.toString());
+    let nextTotal = Number(existing.amountInr.toString());
+
+    if (hasSplit) {
+      nextUpi = parseNonNegativeAmount(req.body?.upiAmountInr, "UPI amount");
+      nextCash = parseNonNegativeAmount(req.body?.cashAmountInr, "Cash amount");
+      nextTotal = Math.round((nextUpi + nextCash) * 100) / 100;
+      if (nextTotal <= 0) {
+        throw new ApiError(
+          400,
+          "Enter at least a positive UPI or Cash amount.",
+        );
+      }
+    } else if (req.body?.amountInr !== undefined) {
+      nextTotal = parsePositiveAmount(req.body.amountInr);
+    }
 
     const updated = await prisma.workLog.update({
       where: { id },
       data: {
-        amountInr: nextAmount,
+        amountInr: new Prisma.Decimal(nextTotal),
+        upiAmountInr: new Prisma.Decimal(nextUpi),
+        cashAmountInr: new Prisma.Decimal(nextCash),
         isPaid: true,
         paidAt: new Date(),
       },
@@ -597,7 +802,6 @@ export const getAdminTodayWorks = async (
 
     const serialized = rows.map(serializeWork);
 
-    // Group ONLINE works per Client
     const clientMap = new Map<
       string,
       {
@@ -618,7 +822,6 @@ export const getAdminTodayWorks = async (
       }
     >();
 
-    // Per-employee summary
     const empMap = new Map<
       string,
       {
@@ -629,6 +832,9 @@ export const getAdminTodayWorks = async (
         onlineDoneCount: number;
         onlinePendingCount: number;
         offlineCount: number;
+        offlineUpiCount: number;
+        offlineUpiTotalInr: number;
+        offlineCashTotalInr: number;
         onlineTotalInr: number;
         offlinePaidTotalInr: number;
       }
@@ -647,6 +853,9 @@ export const getAdminTodayWorks = async (
           onlineDoneCount: 0,
           onlinePendingCount: 0,
           offlineCount: 0,
+          offlineUpiCount: 0,
+          offlineUpiTotalInr: 0,
+          offlineCashTotalInr: 0,
           onlineTotalInr: 0,
           offlinePaidTotalInr: 0,
         };
@@ -656,8 +865,17 @@ export const getAdminTodayWorks = async (
       if (w.mode === "OFFLINE") {
         offlineWorks.push(w);
         empEntry.offlineCount += 1;
+        if (w.upiAmountInr > 0) {
+          empEntry.offlineUpiCount += 1;
+          empEntry.offlineUpiTotalInr += w.upiAmountInr;
+        }
+        if (w.cashAmountInr > 0) {
+          empEntry.offlineCashTotalInr += w.cashAmountInr;
+        }
         if (w.isPaid) {
-          empEntry.offlinePaidTotalInr += w.amountInr;
+          const splitSum = w.upiAmountInr + w.cashAmountInr;
+          empEntry.offlinePaidTotalInr +=
+            splitSum > 0 ? splitSum : w.amountInr;
         }
         continue;
       }

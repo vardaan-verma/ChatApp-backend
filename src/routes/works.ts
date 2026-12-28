@@ -3,6 +3,7 @@ import {
   askPaymentForClientWorks,
   getAdminTodayWorks,
   getWorkServices,
+  listClientWorks,
   listClientsForWork,
   listMyWorks,
   markOfflineWorkPaid,
@@ -21,6 +22,7 @@ router.use(authenticate);
 
 router.get("/services", getWorkServices);
 router.get("/clients", requireEmployeeOrAdmin, listClientsForWork);
+router.get("/client/my", listClientWorks);
 router.post("/", requireEmployeeOrAdmin, registerWork);
 router.get("/my", requireEmployeeOrAdmin, listMyWorks);
 router.patch("/:id/done", requireEmployeeOrAdmin, markWorkDone);
