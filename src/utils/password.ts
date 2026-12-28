@@ -1,7 +1,7 @@
 import argon2 from "argon2";
 import crypto from "crypto";
 
-const USER_ID_REGEX = /^[a-zA-Z0-9_-]{3,32}$/;
+const USER_ID_REGEX = /^[a-zA-Z0-9_.@-]{3,32}$/;
 
 /**
  * Normalizes a human-readable login User ID (trimmed, lowercase).
@@ -11,7 +11,7 @@ export function normalizeUserId(raw: string): string {
 }
 
 /**
- * Validates that a login User ID is 3-32 chars of [a-zA-Z0-9_-].
+ * Validates that a login User ID is 3-32 chars of [a-zA-Z0-9_.@-].
  */
 export function isValidUserId(userId: string): boolean {
   return USER_ID_REGEX.test(userId);

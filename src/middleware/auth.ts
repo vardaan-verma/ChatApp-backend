@@ -34,6 +34,7 @@ export const authenticate = async (
     req.user = {
       ...validated.user,
       avatarId: validated.user.avatarId ?? null,
+      adminId: validated.user.adminId ?? null,
       sessionId: validated.sessionId,
       name: validated.user.displayName || validated.user.userId,
       username: validated.user.userId,
@@ -45,6 +46,23 @@ export const authenticate = async (
   } catch (error) {
     next(error);
   }
+};
+
+/**
+ * Requires the authenticated user to have the SUPER_ADMIN role.
+ */
+export const requireSuperAdmin = (
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+) => {
+  if (!req.user) {
+    return next(new ApiError(401, "Authentication required."));
+  }
+  if (req.user.role !== "SUPER_ADMIN") {
+    return next(new ApiError(403, "Super administrator access required."));
+  }
+  next();
 };
 
 /**

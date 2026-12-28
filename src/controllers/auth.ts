@@ -41,11 +41,33 @@ export const login = async (
 
     const user = await prisma.user.findUnique({
       where: { userId },
+      include: {
+        admin: {
+          select: {
+            id: true,
+            status: true,
+          },
+        },
+      },
     });
 
     if (!user) {
       await verifyPassword(DUMMY_HASH, password);
       throw new ApiError(401, "Invalid credentials.");
+    }
+
+    // Check admin suspension before password check so suspended admins (whose password is rotated on suspend)
+    // and employees/clients under a suspended admin always see "Admin suspended".
+    if (user.role === "ADMIN" && user.status !== "ACTIVE") {
+      throw new ApiError(403, "Admin suspended");
+    }
+
+    if (
+      (user.role === "CLIENT" || user.role === "EMPLOYEE") &&
+      user.admin &&
+      user.admin.status !== "ACTIVE"
+    ) {
+      throw new ApiError(403, "Admin suspended");
     }
 
     const passwordValid = await verifyPassword(user.passwordHash, password);
@@ -78,6 +100,7 @@ export const login = async (
             avatarUrl: resolveCustomAvatarUrl(user),
             role: user.role,
             status: user.status,
+            adminId: user.adminId,
           },
           socketToken: rawToken,
         },
@@ -141,6 +164,7 @@ export const getMe = async (
             avatarUrl: req.user.avatarUrl || null,
             role: req.user.role,
             status: req.user.status,
+            adminId: req.user.adminId ?? null,
           },
           socketToken: rawToken,
         },

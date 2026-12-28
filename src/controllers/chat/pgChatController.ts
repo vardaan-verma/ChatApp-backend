@@ -80,6 +80,10 @@ export const listConversations = async (
     const where =
       req.user.role === "ADMIN"
         ? {
+            OR: [
+              { createdById: req.user.id },
+              { members: { some: { userId: req.user.id } } },
+            ],
             deletions: {
               none: { userId: req.user.id, hidden: true },
             },
@@ -226,16 +230,21 @@ export const getOrCreateDirectConversation = async (
 
       const client = await prisma.user.findUnique({
         where: { id: requestedClientId },
-        select: { id: true, role: true, status: true },
+        select: { id: true, role: true, status: true, adminId: true },
       });
-      if (!client || client.role === "ADMIN") {
+      if (
+        !client ||
+        client.role === "ADMIN" ||
+        client.role === "SUPER_ADMIN" ||
+        client.adminId !== req.user.id
+      ) {
         throw new ApiError(404, "User not found.");
       }
 
       adminId = req.user.id;
       targetClientId = client.id;
     } else {
-      // Clients can ONLY open/create their own private conversation with the ADMIN
+      // Clients/Employees can ONLY open/create their own private conversation with their assigned ADMIN
       if (
         typeof req.body?.clientId === "string" &&
         req.body.clientId !== req.user.id
@@ -245,10 +254,15 @@ export const getOrCreateDirectConversation = async (
           "Clients cannot initiate conversations with other clients.",
         );
       }
-      const admin = await prisma.user.findFirst({
-        where: { role: "ADMIN", status: "ACTIVE" },
-        select: { id: true },
-      });
+      const admin = req.user.adminId
+        ? await prisma.user.findFirst({
+            where: { id: req.user.adminId, role: "ADMIN", status: "ACTIVE" },
+            select: { id: true },
+          })
+        : await prisma.user.findFirst({
+            where: { role: "ADMIN", status: "ACTIVE" },
+            select: { id: true },
+          });
       if (!admin) {
         throw new ApiError(503, "No active administrator account available.");
       }
@@ -448,6 +462,7 @@ export const createGroupConversation = async (
       where: {
         id: { in: uniqueClientIds },
         role: { in: ["CLIENT", "EMPLOYEE"] },
+        adminId: req.user.id,
         status: "ACTIVE",
       },
       select: { id: true },
@@ -636,7 +651,7 @@ export const addGroupMembers = async (
     }
 
     const validClients = await prisma.user.findMany({
-      where: { id: { in: newIds }, role: { in: ["CLIENT", "EMPLOYEE"] }, status: "ACTIVE" },
+      where: { id: { in: newIds }, role: { in: ["CLIENT", "EMPLOYEE"] }, adminId: req.user.id, status: "ACTIVE" },
       select: { id: true },
     });
     if (validClients.length !== newIds.length) {

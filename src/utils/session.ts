@@ -82,6 +82,12 @@ export async function validateSessionToken(rawToken: string) {
           customAvatarVersion: true,
           role: true,
           status: true,
+          adminId: true,
+          admin: {
+            select: {
+              status: true,
+            },
+          },
         },
       },
     },
@@ -91,6 +97,9 @@ export async function validateSessionToken(rawToken: string) {
   if (session.revokedAt !== null) return null;
   if (session.expiresAt <= now) return null;
   if (session.user.status !== "ACTIVE") return null;
+  if (session.user.adminId && session.user.admin?.status !== "ACTIVE") {
+    return null;
+  }
 
   // Sliding renewal: extend active sessions automatically so active users aren't logged out
   if (session.expiresAt.getTime() - now.getTime() < SESSION_RENEW_THRESHOLD_MS) {
@@ -119,6 +128,12 @@ export async function validateActiveSessionById(sessionId: string) {
           id: true,
           role: true,
           status: true,
+          adminId: true,
+          admin: {
+            select: {
+              status: true,
+            },
+          },
         },
       },
     },
@@ -128,6 +143,9 @@ export async function validateActiveSessionById(sessionId: string) {
   if (session.revokedAt !== null) return null;
   if (session.expiresAt <= now) return null;
   if (session.user.status !== "ACTIVE") return null;
+  if (session.user.adminId && session.user.admin?.status !== "ACTIVE") {
+    return null;
+  }
 
   // Sliding renewal: extend active sessions automatically so active users aren't logged out
   if (session.expiresAt.getTime() - now.getTime() < SESSION_RENEW_THRESHOLD_MS) {

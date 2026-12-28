@@ -48,7 +48,7 @@ function formatMessage(m: {
     avatarId: string | null;
     customAvatarKey: string | null;
     customAvatarVersion: number;
-    role: "ADMIN" | "EMPLOYEE" | "CLIENT";
+    role: "SUPER_ADMIN" | "ADMIN" | "EMPLOYEE" | "CLIENT";
   } | null;
   reads: Array<{ userId: string; readAt: Date }>;
   attachments: Array<{

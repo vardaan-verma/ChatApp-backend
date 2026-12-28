@@ -55,6 +55,7 @@ export const listClients = async (
     const clients = await prisma.user.findMany({
       where: {
         ...roleFilter,
+        ...(req.user?.role === "ADMIN" ? { adminId: req.user.id } : {}),
         ...(search
           ? {
               OR: [
@@ -171,6 +172,7 @@ export const createClient = async (
           passwordHash,
           role: targetRole,
           status: "ACTIVE",
+          adminId: req.user?.role === "ADMIN" ? req.user.id : null,
         },
         select: {
           id: true,
@@ -218,7 +220,12 @@ export const updateClientAvatar = async (
     }
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role === "ADMIN") {
+    if (
+      !target ||
+      target.role === "ADMIN" ||
+      target.role === "SUPER_ADMIN" ||
+      (req.user?.role === "ADMIN" && target.adminId !== req.user.id)
+    ) {
       throw new ApiError(404, "User account not found.");
     }
 
@@ -273,7 +280,12 @@ export const suspendClient = async (
     assertValidUuid(id);
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role === "ADMIN") {
+    if (
+      !target ||
+      target.role === "ADMIN" ||
+      target.role === "SUPER_ADMIN" ||
+      (req.user?.role === "ADMIN" && target.adminId !== req.user.id)
+    ) {
       throw new ApiError(404, "User account not found.");
     }
 
@@ -318,7 +330,12 @@ export const reactivateClient = async (
     assertValidUuid(id);
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role === "ADMIN") {
+    if (
+      !target ||
+      target.role === "ADMIN" ||
+      target.role === "SUPER_ADMIN" ||
+      (req.user?.role === "ADMIN" && target.adminId !== req.user.id)
+    ) {
       throw new ApiError(404, "User account not found.");
     }
 
@@ -353,7 +370,12 @@ export const resetClientPassword = async (
     assertValidUuid(id);
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role === "ADMIN") {
+    if (
+      !target ||
+      target.role === "ADMIN" ||
+      target.role === "SUPER_ADMIN" ||
+      (req.user?.role === "ADMIN" && target.adminId !== req.user.id)
+    ) {
       throw new ApiError(404, "User account not found.");
     }
 
@@ -410,7 +432,12 @@ export const deleteClient = async (
     assertValidUuid(id);
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target || target.role === "ADMIN") {
+    if (
+      !target ||
+      target.role === "ADMIN" ||
+      target.role === "SUPER_ADMIN" ||
+      (req.user?.role === "ADMIN" && target.adminId !== req.user.id)
+    ) {
       throw new ApiError(404, "User account not found.");
     }
 
@@ -487,10 +514,15 @@ export const ringClient = async (
 
     const target = await prisma.user.findUnique({
       where: { id },
-      select: { id: true, userId: true, displayName: true, role: true, status: true },
+      select: { id: true, userId: true, displayName: true, role: true, status: true, adminId: true },
     });
 
-    if (!target || target.role === "ADMIN") {
+    if (
+      !target ||
+      target.role === "ADMIN" ||
+      target.role === "SUPER_ADMIN" ||
+      (req.user.role === "ADMIN" && target.adminId !== req.user.id)
+    ) {
       throw new ApiError(404, "User account not found.");
     }
     if (target.status !== "ACTIVE") {

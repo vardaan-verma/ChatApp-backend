@@ -313,12 +313,13 @@ export const uploadQrCode = async (
 };
 
 export const listQrCodes = async (
-  _req: Request,
+  req: Request,
   res: Response,
   next: NextFunction,
 ) => {
   try {
     const qrs = await prisma.paymentQRCode.findMany({
+      where: req.user?.role === "ADMIN" ? { createdById: req.user.id } : undefined,
       orderBy: [{ isActive: "desc" }, { isArchived: "asc" }, { createdAt: "desc" }],
       include: {
         _count: { select: { paymentRequests: true } },
@@ -352,12 +353,12 @@ export const activateQrCode = async (
         const target = await tx.paymentQRCode.findUnique({
           where: { id: qrId },
         });
-        if (!target) {
+        if (!target || (req.user!.role === "ADMIN" && target.createdById !== req.user!.id)) {
           throw new ApiError(404, "Payment QR code not found.");
         }
 
         await tx.paymentQRCode.updateMany({
-          where: { isActive: true, id: { not: qrId } },
+          where: { isActive: true, createdById: req.user!.id, id: { not: qrId } },
           data: { isActive: false },
         });
 
@@ -684,7 +685,7 @@ export const assignPayment = async (
     const result = await prisma.$transaction(
       async (tx) => {
         const activeQr = await tx.paymentQRCode.findFirst({
-          where: { isActive: true, isArchived: false },
+          where: { isActive: true, isArchived: false, createdById: req.user!.id },
           select: { id: true },
         });
 
@@ -1115,8 +1116,14 @@ export const getActiveQr = async (
   next: NextFunction,
 ) => {
   try {
+    const qrOwnerId =
+      req.user?.role === "ADMIN" ? req.user.id : req.user?.adminId ?? undefined;
     const active = await prisma.paymentQRCode.findFirst({
-      where: { isActive: true, isArchived: false },
+      where: {
+        isActive: true,
+        isArchived: false,
+        ...(qrOwnerId ? { createdById: qrOwnerId } : {}),
+      },
     });
     const isAdmin = req.user?.role === "ADMIN";
 
@@ -1188,8 +1195,14 @@ export const getMyPaymentSummary = async (
     if (!req.user) throw new ApiError(401, "Authentication required.");
     const userId = req.user.id;
 
+    const qrOwnerId =
+      req.user.role === "ADMIN" ? req.user.id : req.user.adminId ?? undefined;
     const activeQr = await prisma.paymentQRCode.findFirst({
-      where: { isActive: true, isArchived: false },
+      where: {
+        isActive: true,
+        isArchived: false,
+        ...(qrOwnerId ? { createdById: qrOwnerId } : {}),
+      },
     });
 
     const recentPayments = await prisma.paymentRequest.findMany({
@@ -1251,6 +1264,8 @@ export const getMyPaymentHistory = async (
 
     const where: Prisma.PaymentRequestWhereInput = { clientId: userId };
 
+    const qrOwnerId =
+      req.user.role === "ADMIN" ? req.user.id : req.user.adminId ?? undefined;
     const [history, total, activeQr, pendingAgg] = await Promise.all([
       prisma.paymentRequest.findMany({
         where,
@@ -1261,7 +1276,11 @@ export const getMyPaymentHistory = async (
       }),
       prisma.paymentRequest.count({ where }),
       prisma.paymentQRCode.findFirst({
-        where: { isActive: true, isArchived: false },
+        where: {
+          isActive: true,
+          isArchived: false,
+          ...(qrOwnerId ? { createdById: qrOwnerId } : {}),
+        },
       }),
       prisma.paymentRequest.aggregate({
         where: { clientId: userId, status: "PENDING" },

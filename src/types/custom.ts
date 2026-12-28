@@ -7,6 +7,7 @@ export interface AuthenticatedUser {
   avatarId: string | null;
   role: UserRole;
   status: UserStatus;
+  adminId?: string | null;
   sessionId: string;
   // Legacy fields kept until Phase 3 removes old Mongo controllers
   name: string;

@@ -1,3 +1,4 @@
+import type { UserRole } from "@prisma/client";
 import { prisma } from "../database/prisma.js";
 import ApiError from "../utils/ApiError.js";
 
@@ -31,7 +32,7 @@ export function userRoom(userId: string): string {
  */
 export async function assertConversationAccess(
   conversationId: string,
-  user: { id: string; role: "ADMIN" | "EMPLOYEE" | "CLIENT" },
+  user: { id: string; role: UserRole },
 ) {
   assertValidUuid(conversationId, "conversation ID");
 
@@ -52,11 +53,11 @@ export async function assertConversationAccess(
     throw new ApiError(404, "Conversation not found.");
   }
 
-  if (user.role === "ADMIN") {
+  const isMember = conversation.members.some((m) => m.userId === user.id);
+  if (user.role === "ADMIN" && (isMember || conversation.createdById === user.id)) {
     return conversation;
   }
 
-  const isMember = conversation.members.some((m) => m.userId === user.id);
   if (!isMember) {
     throw new ApiError(
       403,
@@ -72,16 +73,22 @@ export async function assertConversationAccess(
  */
 export async function canAccessConversation(
   conversationId: string,
-  user: { id: string; role: "ADMIN" | "EMPLOYEE" | "CLIENT" },
+  user: { id: string; role: UserRole },
 ): Promise<boolean> {
   if (!isValidUuid(conversationId)) return false;
 
   if (user.role === "ADMIN") {
-    const exists = await prisma.conversation.findUnique({
-      where: { id: conversationId },
+    const conv = await prisma.conversation.findFirst({
+      where: {
+        id: conversationId,
+        OR: [
+          { createdById: user.id },
+          { members: { some: { userId: user.id } } },
+        ],
+      },
       select: { id: true },
     });
-    return Boolean(exists);
+    return Boolean(conv);
   }
 
   const membership = await prisma.conversationMember.findUnique({

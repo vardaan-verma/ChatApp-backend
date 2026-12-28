@@ -117,6 +117,7 @@ app.get("/", (req, res) => {
 // Routes
 import authRouter from "./routes/auth.js";
 import adminRouter from "./routes/admin.js";
+import superAdminRouter from "./routes/superAdmin.js";
 import chatRouter from "./routes/chat.js";
 import messageRouter from "./routes/message.js";
 import attachmentRouter from "./routes/attachment.js";
@@ -134,6 +135,7 @@ initializeSocketIO(io);
 // API Routes
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/admin", adminRouter);
+app.use("/api/v1/super-admin", superAdminRouter);
 app.use("/api/v1/chats", chatRouter);
 app.use("/api/v1/messages", messageRouter);
 app.use("/api/v1/attachments", attachmentRouter);

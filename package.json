@@ -12,6 +12,7 @@
     "build": "prisma generate && tsc",
     "start": "node dist/index.js",
     "bootstrap:admin": "tsx src/scripts/bootstrapAdmin.ts",
+    "bootstrap:super-admin": "tsx src/scripts/bootstrapSuperAdmin.ts",
     "stage": "tsc && git add .",
     "lint": "eslint \"src/**/*.{ts,tsx}\"",
     "lint:fix": "eslint \"src/**/*.{ts,tsx}\" --fix",

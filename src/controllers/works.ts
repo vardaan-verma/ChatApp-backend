@@ -223,10 +223,15 @@ async function notifyWorksCompleted(
     }
   }
 
-  const admins = await prisma.user.findMany({
-    where: { role: "ADMIN", status: "ACTIVE" },
-    select: { id: true },
-  });
+  const admins = req.user?.adminId
+    ? await prisma.user.findMany({
+        where: { id: req.user.adminId, role: "ADMIN", status: "ACTIVE" },
+        select: { id: true },
+      })
+    : await prisma.user.findMany({
+        where: { role: "ADMIN", status: "ACTIVE" },
+        select: { id: true },
+      });
   const adminIds = admins.map((a) => a.id);
 
   const summary =
@@ -277,13 +282,19 @@ export const getWorkServices = async (_req: Request, res: Response) => {
 };
 
 export const listClientsForWork = async (
-  _req: Request,
+  req: Request,
   res: Response,
   next: NextFunction,
 ) => {
   try {
+    const tenantAdminId =
+      req.user?.role === "ADMIN" ? req.user.id : req.user?.adminId;
     const clients = await prisma.user.findMany({
-      where: { role: "CLIENT", status: "ACTIVE" },
+      where: {
+        role: "CLIENT",
+        status: "ACTIVE",
+        ...(tenantAdminId ? { adminId: tenantAdminId } : {}),
+      },
       orderBy: [{ displayName: "asc" }, { userId: "asc" }],
       select: {
         id: true,
@@ -554,7 +565,9 @@ export const listMyWorks = async (
       typeof req.query?.date === "string" ? req.query.date.trim() : "";
 
     const where: Prisma.WorkLogWhereInput = {
-      ...(req.user.role === "ADMIN" ? {} : { employeeId: req.user.id }),
+      ...(req.user.role === "ADMIN"
+        ? { employee: { adminId: req.user.id } }
+        : { employeeId: req.user.id }),
       ...(rawMode === "ONLINE" || rawMode === "OFFLINE"
         ? { mode: rawMode }
         : {}),
@@ -1062,7 +1075,7 @@ export const askPaymentForClientWorks = async (
         const remarks = (customRemarks || autoRemarks).slice(0, 500);
 
         const activeQr = await tx.paymentQRCode.findFirst({
-          where: { isActive: true, isArchived: false },
+          where: { isActive: true, isArchived: false, createdById: req.user!.id },
           select: { id: true },
         });
 
