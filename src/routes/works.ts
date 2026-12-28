@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   askPaymentForClientWorks,
+  exportAdminWorksExcel,
   getAdminTodayWorks,
   getWorkServices,
   listClientWorks,
@@ -29,6 +30,7 @@ router.patch("/:id/done", requireEmployeeOrAdmin, markWorkDone);
 router.patch("/:id/offline-payment", requireEmployeeOrAdmin, markOfflineWorkPaid);
 
 router.get("/admin/today", requireAdmin, getAdminTodayWorks);
+router.get("/admin/export", requireAdmin, exportAdminWorksExcel);
 router.post("/admin/ask-payment", requireAdmin, askPaymentForClientWorks);
 
 export default router;

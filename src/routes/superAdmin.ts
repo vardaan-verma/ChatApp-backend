@@ -2,6 +2,7 @@ import { Router } from "express";
 import { authenticate, requireSuperAdmin } from "../middleware/auth.js";
 import {
   createAdmin,
+  exportSuperAdminWorksExcel,
   listAdmins,
   resetAdminPassword,
   suspendAdmin,
@@ -17,5 +18,6 @@ router.post("/admins", createAdmin);
 router.post("/admins/:id/suspend", suspendAdmin);
 router.post("/admins/:id/unsuspend", unsuspendAdmin);
 router.post("/admins/:id/reset-password", resetAdminPassword);
+router.get("/works/export", exportSuperAdminWorksExcel);
 
 export default router;

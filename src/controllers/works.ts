@@ -14,6 +14,7 @@ import {
   paymentInclude,
   serializePayment,
 } from "./payment.js";
+import { buildWorksExcelBuffer } from "../utils/workExcelExport.js";
 
 export const WORK_SERVICES = [
   "Insurance",
@@ -1145,6 +1146,83 @@ export const askPaymentForClientWorks = async (
         ),
       );
     }
+    next(error);
+  }
+};
+
+export const exportAdminWorksExcel = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user) throw new ApiError(401, "Authentication required.");
+
+    const rawStart =
+      typeof req.query?.startDate === "string"
+        ? req.query.startDate.trim()
+        : "";
+    const rawEnd =
+      typeof req.query?.endDate === "string" ? req.query.endDate.trim() : "";
+    const rawMode =
+      typeof req.query?.mode === "string"
+        ? req.query.mode.trim().toUpperCase()
+        : "";
+    const allDates =
+      req.query?.all === "1" ||
+      req.query?.all === "true" ||
+      (!rawStart && !rawEnd);
+
+    let createdAtFilter: { gte?: Date; lt?: Date } | undefined;
+    let fileSuffix = "all-dates";
+    if (!allDates) {
+      const startRange = getIstDayRange(rawStart || rawEnd);
+      const endRange = getIstDayRange(rawEnd || rawStart);
+      const gte =
+        startRange.start <= endRange.start ? startRange.start : endRange.start;
+      const lt = startRange.end >= endRange.end ? startRange.end : endRange.end;
+      createdAtFilter = { gte, lt };
+      fileSuffix =
+        startRange.dateKey === endRange.dateKey
+          ? startRange.dateKey
+          : `${startRange.dateKey}_to_${endRange.dateKey}`;
+    }
+
+    const rows = await prisma.workLog.findMany({
+      where: {
+        status: "DONE",
+        employee: { adminId: req.user.id },
+        ...(rawMode === "ONLINE" || rawMode === "OFFLINE"
+          ? { mode: rawMode }
+          : {}),
+        ...(createdAtFilter ? { createdAt: createdAtFilter } : {}),
+      },
+      orderBy: [{ createdAt: "desc" }],
+      include: {
+        employee: {
+          select: {
+            userId: true,
+            displayName: true,
+            admin: { select: { userId: true, displayName: true } },
+          },
+        },
+        client: { select: { userId: true, displayName: true } },
+        paymentRequest: { select: { status: true } },
+      },
+    });
+
+    const buffer = await buildWorksExcelBuffer(rows);
+
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="insuretalk-jobs-${fileSuffix}.xlsx"`,
+    );
+    res.status(200).send(buffer);
+  } catch (error) {
     next(error);
   }
 };

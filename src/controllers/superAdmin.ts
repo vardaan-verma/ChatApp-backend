@@ -19,6 +19,7 @@ import {
   isValidAvatarId,
   resolveCustomAvatarUrl,
 } from "../utils/avatars.js";
+import { buildWorksExcelBuffer } from "../utils/workExcelExport.js";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -389,6 +390,111 @@ export const resetAdminPassword = async (
         "Admin password reset successfully.",
       ),
     );
+  } catch (error) {
+    next(error);
+  }
+};
+
+function getIstDayRangeForExport(dateStr?: string): {
+  dateKey: string;
+  start: Date;
+  end: Date;
+} {
+  const IST_OFFSET_MS = 330 * 60 * 1000;
+  let targetYmd: string;
+  if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+    targetYmd = dateStr.trim();
+  } else {
+    const nowIst = new Date(Date.now() + IST_OFFSET_MS);
+    targetYmd = nowIst.toISOString().slice(0, 10);
+  }
+  const [y, m, d] = targetYmd.split("-").map(Number);
+  const startUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0) - IST_OFFSET_MS;
+  const endUtcMs = startUtcMs + 24 * 60 * 60 * 1000;
+  return {
+    dateKey: targetYmd,
+    start: new Date(startUtcMs),
+    end: new Date(endUtcMs),
+  };
+}
+
+export const exportSuperAdminWorksExcel = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const rawStart =
+      typeof req.query?.startDate === "string"
+        ? req.query.startDate.trim()
+        : "";
+    const rawEnd =
+      typeof req.query?.endDate === "string" ? req.query.endDate.trim() : "";
+    const rawAdminId =
+      typeof req.query?.adminId === "string" ? req.query.adminId.trim() : "";
+    const rawMode =
+      typeof req.query?.mode === "string"
+        ? req.query.mode.trim().toUpperCase()
+        : "";
+
+    if (rawAdminId) {
+      assertValidUuid(rawAdminId);
+    }
+
+    const allDates =
+      req.query?.all === "1" ||
+      req.query?.all === "true" ||
+      (!rawStart && !rawEnd);
+
+    let createdAtFilter: { gte?: Date; lt?: Date } | undefined;
+    let fileSuffix = "all-dates";
+    if (!allDates) {
+      const startRange = getIstDayRangeForExport(rawStart || rawEnd);
+      const endRange = getIstDayRangeForExport(rawEnd || rawStart);
+      const gte =
+        startRange.start <= endRange.start ? startRange.start : endRange.start;
+      const lt = startRange.end >= endRange.end ? startRange.end : endRange.end;
+      createdAtFilter = { gte, lt };
+      fileSuffix =
+        startRange.dateKey === endRange.dateKey
+          ? startRange.dateKey
+          : `${startRange.dateKey}_to_${endRange.dateKey}`;
+    }
+
+    const rows = await prisma.workLog.findMany({
+      where: {
+        status: "DONE",
+        ...(rawAdminId ? { employee: { adminId: rawAdminId } } : {}),
+        ...(rawMode === "ONLINE" || rawMode === "OFFLINE"
+          ? { mode: rawMode }
+          : {}),
+        ...(createdAtFilter ? { createdAt: createdAtFilter } : {}),
+      },
+      orderBy: [{ createdAt: "desc" }],
+      include: {
+        employee: {
+          select: {
+            userId: true,
+            displayName: true,
+            admin: { select: { userId: true, displayName: true } },
+          },
+        },
+        client: { select: { userId: true, displayName: true } },
+        paymentRequest: { select: { status: true } },
+      },
+    });
+
+    const buffer = await buildWorksExcelBuffer(rows);
+
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="insuretalk-all-jobs-${fileSuffix}.xlsx"`,
+    );
+    res.status(200).send(buffer);
   } catch (error) {
     next(error);
   }
