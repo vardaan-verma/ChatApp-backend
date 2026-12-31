@@ -1,7 +1,9 @@
 import {
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -136,5 +138,44 @@ export class R2StorageProvider implements StorageProvider {
       Key: key,
     });
     return getSignedUrl(this.client, cmd, { expiresIn: expiresInSeconds });
+  }
+
+  async purgeAllObjects(keepKeys?: Set<string>): Promise<number> {
+    let deletedCount = 0;
+    let continuationToken: string | undefined;
+
+    do {
+      const listed = await this.client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          ContinuationToken: continuationToken,
+        }),
+      );
+      const objectsToDelete = (listed.Contents ?? [])
+        .map((obj) => obj.Key)
+        .filter(
+          (k): k is string =>
+            typeof k === "string" && k.length > 0 && !(keepKeys?.has(k) ?? false),
+        );
+
+      if (objectsToDelete.length > 0) {
+        await this.client.send(
+          new DeleteObjectsCommand({
+            Bucket: this.bucket,
+            Delete: {
+              Objects: objectsToDelete.map((Key) => ({ Key })),
+              Quiet: true,
+            },
+          }),
+        );
+        deletedCount += objectsToDelete.length;
+      }
+
+      continuationToken = listed.IsTruncated
+        ? listed.NextContinuationToken
+        : undefined;
+    } while (continuationToken);
+
+    return deletedCount;
   }
 }

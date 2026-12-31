@@ -449,6 +449,14 @@ export async function disconnectAdminWhatsapp(adminId: string): Promise<Whatsapp
   return getAdminWhatsappStatus(adminId);
 }
 
+export async function disconnectAllWhatsappSessions(): Promise<void> {
+  const adminIds = Array.from(runtimes.keys());
+  for (const adminId of adminIds) {
+    await disconnectAdminWhatsapp(adminId).catch(() => {});
+  }
+  runtimes.clear();
+}
+
 export async function getAdminWhatsappStatus(adminId: string): Promise<WhatsappStatusSummary> {
   const rt = runtimes.get(adminId);
   const db = await prisma.whatsappSession.findUnique({

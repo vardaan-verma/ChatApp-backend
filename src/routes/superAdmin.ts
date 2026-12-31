@@ -3,6 +3,7 @@ import { authenticate, requireSuperAdmin } from "../middleware/auth.js";
 import {
   createAdmin,
   exportSuperAdminWorksExcel,
+  factoryResetPlatform,
   listAdmins,
   resetAdminPassword,
   suspendAdmin,
@@ -19,5 +20,6 @@ router.post("/admins/:id/suspend", suspendAdmin);
 router.post("/admins/:id/unsuspend", unsuspendAdmin);
 router.post("/admins/:id/reset-password", resetAdminPassword);
 router.get("/works/export", exportSuperAdminWorksExcel);
+router.post("/factory-reset", factoryResetPlatform);
 
 export default router;

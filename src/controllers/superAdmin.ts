@@ -1,3 +1,5 @@
+import fs from "fs/promises";
+import path from "path";
 import type { Request, Response, NextFunction } from "express";
 import type { Server as SocketIOServer } from "socket.io";
 import { prisma } from "../database/prisma.js";
@@ -9,6 +11,7 @@ import {
   hashPassword,
   isValidUserId,
   normalizeUserId,
+  verifyPassword,
 } from "../utils/password.js";
 import {
   disconnectUserSockets,
@@ -20,6 +23,8 @@ import {
   resolveCustomAvatarUrl,
 } from "../utils/avatars.js";
 import { buildWorksExcelBuffer } from "../utils/workExcelExport.js";
+import { R2StorageProvider } from "../services/storage/r2StorageProvider.js";
+import { disconnectAllWhatsappSessions } from "../services/whatsapp/whatsappManager.js";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -495,6 +500,157 @@ export const exportSuperAdminWorksExcel = async (
       `attachment; filename="insuretalk-all-jobs-${fileSuffix}.xlsx"`,
     );
     res.status(200).send(buffer);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const factoryResetPlatform = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (!req.user || req.user.role !== "SUPER_ADMIN") {
+      throw new ApiError(403, "Super Admin access required.");
+    }
+
+    const password =
+      typeof req.body?.password === "string" ? req.body.password : "";
+    const confirmation =
+      typeof req.body?.confirmation === "string"
+        ? req.body.confirmation.trim()
+        : "";
+
+    if (confirmation !== "WIPE ALL TEST DATA") {
+      throw new ApiError(
+        400,
+        'Confirmation phrase must be exact: "WIPE ALL TEST DATA".',
+      );
+    }
+
+    if (!password) {
+      throw new ApiError(400, "Super Admin password is required to confirm.");
+    }
+
+    const superAdmin = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: {
+        id: true,
+        userId: true,
+        role: true,
+        passwordHash: true,
+        customAvatarKey: true,
+      },
+    });
+
+    if (!superAdmin || superAdmin.role !== "SUPER_ADMIN") {
+      throw new ApiError(403, "Super Admin account not found.");
+    }
+
+    const passwordOk = await verifyPassword(superAdmin.passwordHash, password);
+    if (!passwordOk) {
+      throw new ApiError(401, "Incorrect Super Admin password.");
+    }
+
+    // 1. Disconnect any live WhatsApp WebSocket sessions
+    await disconnectAllWhatsappSessions();
+
+    // 2. Purge Cloudflare R2 objects (if enabled), preserving only Super Admin's custom avatar if any
+    const keepKeys = new Set<string>();
+    if (superAdmin.customAvatarKey) {
+      keepKeys.add(superAdmin.customAvatarKey);
+    }
+
+    let deletedR2Objects = 0;
+    if (process.env.R2_ENABLED === "true") {
+      const r2 = new R2StorageProvider();
+      deletedR2Objects = await r2.purgeAllObjects(keepKeys);
+    }
+
+    // 3. Purge local upload directory files if present
+    let deletedLocalFiles = 0;
+    const uploadDir = path.resolve(
+      process.cwd(),
+      process.env.LOCAL_UPLOAD_DIR || "./.data/uploads",
+    );
+    try {
+      const entries = await fs.readdir(uploadDir, { withFileTypes: true });
+      for (const entry of entries) {
+        await fs.rm(path.join(uploadDir, entry.name), {
+          recursive: true,
+          force: true,
+        });
+        deletedLocalFiles++;
+      }
+    } catch {
+      // ignore if directory does not exist
+    }
+
+    // 4. Wipe all test database rows in dependency order, keeping ONLY the Super Admin user & active session
+    const summary = await prisma.$transaction(async (tx) => {
+      const otpJobs = await tx.whatsappOtpJob.deleteMany({});
+      const waSessions = await tx.whatsappSession.deleteMany({});
+      const works = await tx.workLog.deleteMany({});
+      const paymentAudits = await tx.paymentAuditLog.deleteMany({});
+      const payments = await tx.paymentRequest.deleteMany({});
+      const qrs = await tx.paymentQRCode.deleteMany({});
+      const msgDeletions = await tx.messageDeletion.deleteMany({});
+      const convDeletions = await tx.conversationDeletion.deleteMany({});
+      const msgReads = await tx.messageRead.deleteMany({});
+      const attachments = await tx.attachment.deleteMany({});
+      const messages = await tx.message.deleteMany({});
+      const members = await tx.conversationMember.deleteMany({});
+      const conversations = await tx.conversation.deleteMany({});
+      const fcmTokens = await tx.fcmToken.deleteMany({});
+      const sessions = await tx.session.deleteMany({
+        where: { userId: { not: superAdmin.id } },
+      });
+      const users = await tx.user.deleteMany({
+        where: { id: { not: superAdmin.id } },
+      });
+
+      return {
+        deletedUsers: users.count,
+        deletedSessions: sessions.count,
+        deletedFcmTokens: fcmTokens.count,
+        deletedConversations: conversations.count,
+        deletedMembers: members.count,
+        deletedMessages: messages.count,
+        deletedMessageReads: msgReads.count,
+        deletedMessageDeletions: msgDeletions.count,
+        deletedConversationDeletions: convDeletions.count,
+        deletedAttachments: attachments.count,
+        deletedPaymentQRs: qrs.count,
+        deletedPayments: payments.count,
+        deletedPaymentAudits: paymentAudits.count,
+        deletedWorkLogs: works.count,
+        deletedWhatsappSessions: waSessions.count,
+        deletedWhatsappOtpJobs: otpJobs.count,
+        deletedR2Objects,
+        deletedLocalFiles,
+        preservedSuperAdminUserId: superAdmin.userId,
+      };
+    });
+
+    // 5. Force-disconnect all non-super-admin active WebSockets
+    const io = req.app.get("io") as SocketIOServer | undefined;
+    if (io) {
+      for (const [, sock] of io.sockets.sockets) {
+        const sockUserId = (sock.data as { user?: { id?: string } })?.user?.id;
+        if (sockUserId !== superAdmin.id) {
+          sock.disconnect(true);
+        }
+      }
+    }
+
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        summary,
+        "All test data, chats, attachments, payments, QR codes, and users wiped. Super Admin preserved.",
+      ),
+    );
   } catch (error) {
     next(error);
   }
