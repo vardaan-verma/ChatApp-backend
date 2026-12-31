@@ -126,7 +126,12 @@ import profileRouter from "./routes/profile.js";
 import usersRouter from "./routes/users.js";
 import notificationsRouter from "./routes/notifications.js";
 import worksRouter from "./routes/works.js";
-import { checkDatabaseHealth, disconnectPrisma } from "./database/prisma.js";
+import {
+  checkDatabaseHealth,
+  disconnectPrisma,
+  ensureWhatsappOtpSchema,
+} from "./database/prisma.js";
+import { restoreConnectedWhatsappSessions } from "./services/whatsapp/whatsappManager.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { initializeSocketIO } from "./socket/index.js";
 
@@ -157,9 +162,11 @@ const PORT = process.env.PORT || 8000;
       process.exit(1);
     }
     console.log("Neon PostgreSQL connected successfully");
+    await ensureWhatsappOtpSchema();
 
     httpServer.listen(PORT, () => {
       console.log(`Server is running on http://localhost:${PORT}`);
+      void restoreConnectedWhatsappSessions();
     });
   } catch (error) {
     console.error("Server startup failed:", error);

@@ -479,10 +479,6 @@ export const archiveQrCode = async (
       req.body?.confirmNoActiveQr === true ||
       req.body?.confirmNoActiveQr === "true";
 
-    const rawRemarks =
-      typeof req.body?.remarks === "string" ? req.body.remarks.trim() : "";
-    const remarks = rawRemarks ? rawRemarks.slice(0, 500) : null;
-
     const result = await prisma.$transaction(async (tx) => {
       const target = await tx.paymentQRCode.findUnique({ where: { id: qrId } });
       if (!target) {

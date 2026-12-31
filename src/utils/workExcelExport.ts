@@ -14,6 +14,9 @@ export interface ExportableWorkRow {
   upiAmountInr: Prisma.Decimal;
   cashAmountInr: Prisma.Decimal;
   isPaid: boolean;
+  otpPhone?: string | null;
+  otpVerified?: boolean;
+  otpBypassReason?: string | null;
   createdAt: Date;
   completedAt: Date | null;
   employee: {
@@ -182,6 +185,8 @@ export async function buildWorksExcelBuffer(
     { header: "UPI (INR)", key: "upi", width: 14 },
     { header: "Cash (INR)", key: "cash", width: 14 },
     { header: "Payment Status", key: "paymentStatus", width: 14 },
+    { header: "OTP Status", key: "otpStatus", width: 16 },
+    { header: "OTP / Bypass Reason", key: "otpNote", width: 28 },
     { header: "Client / Agent", key: "client", width: 20 },
     { header: "Employee", key: "employee", width: 20 },
     { header: "Admin", key: "admin", width: 20 },
@@ -210,6 +215,20 @@ export async function buildWorksExcelBuffer(
       upi: Number(upi.toFixed(2)),
       cash: Number(cash.toFixed(2)),
       paymentStatus: resolvePaymentStatus(row),
+      otpStatus:
+        row.mode !== "OFFLINE"
+          ? "N/A"
+          : !row.isPaid
+            ? "Unpaid"
+            : row.otpVerified
+              ? "OTP Verified"
+              : "Paid (No OTP)",
+      otpNote:
+        row.mode !== "OFFLINE"
+          ? ""
+          : row.otpVerified
+            ? row.otpPhone || ""
+            : row.otpBypassReason || "",
       client: clientLabel,
       employee: `${empLabel} (@${row.employee.userId})`,
       admin: admLabel,
