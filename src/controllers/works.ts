@@ -497,6 +497,210 @@ export const registerWork = async (
       normalizedItems.length > 1 ? crypto.randomUUID() : null;
     const now = new Date();
 
+    if (rawMode === "OFFLINE") {
+      const otpJobId =
+        typeof req.body?.otpJobId === "string" ? req.body.otpJobId.trim() : "";
+      const rawOtp =
+        typeof req.body?.otp === "string" ? req.body.otp.trim() : "";
+      const rawBypassReason =
+        typeof req.body?.otpBypassReason === "string"
+          ? req.body.otpBypassReason.trim().slice(0, 255)
+          : "";
+      const optionalPhone =
+        typeof req.body?.alternatePhone === "string" &&
+        req.body.alternatePhone.trim()
+          ? normalizeIndianPhone(req.body.alternatePhone) ||
+            req.body.alternatePhone.trim().slice(0, 20)
+          : null;
+
+      const adminId = await resolveAdminIdForEmployeeOrAdmin(req.user);
+
+      if (otpJobId) {
+        assertValidUuid(otpJobId, "OTP job ID");
+        if (!/^[0-9]{4,8}$/.test(rawOtp)) {
+          throw new ApiError(400, "Please enter a valid numeric OTP.");
+        }
+        const job = await prisma.whatsappOtpJob.findUnique({
+          where: { id: otpJobId },
+        });
+        if (!job) {
+          throw new ApiError(404, "OTP request not found. Please send OTP again.");
+        }
+        if (req.user.role !== "ADMIN" && job.employeeId !== req.user.id) {
+          throw new ApiError(403, "You can only verify your own OTP requests.");
+        }
+        if (job.status === "VERIFIED" || job.verifiedAt) {
+          throw new ApiError(400, "This OTP has already been used.");
+        }
+        if (job.expiresAt <= now) {
+          throw new ApiError(400, "OTP has expired. Please send a new OTP.");
+        }
+        if (job.attempts >= 5) {
+          throw new ApiError(
+            429,
+            "Too many wrong OTP attempts. Please send a new OTP.",
+          );
+        }
+
+        const expectedBuf = Buffer.from(job.otpHash, "hex");
+        const incomingBuf = Buffer.from(
+          hashOtpValue(job.requestId, rawOtp),
+          "hex",
+        );
+        if (
+          expectedBuf.length !== incomingBuf.length ||
+          !crypto.timingSafeEqual(expectedBuf, incomingBuf)
+        ) {
+          const nextAttempts = job.attempts + 1;
+          await prisma.whatsappOtpJob.update({
+            where: { id: job.id },
+            data: { attempts: nextAttempts },
+          });
+          const left = Math.max(0, 5 - nextAttempts);
+          throw new ApiError(
+            400,
+            `Incorrect OTP. ${left} attempt(s) remaining.`,
+          );
+        }
+
+        const createdRows = await prisma.$transaction(async (tx) => {
+          const rows = [];
+          for (const item of normalizedItems) {
+            const created = await tx.workLog.create({
+              data: {
+                batchId,
+                mode: "OFFLINE",
+                status: "DONE",
+                employeeId: req.user!.id,
+                clientId: null,
+                customerName: item.customerName,
+                vehicleNumber: item.vehicleNumber,
+                customerContact: item.customerContact,
+                services: item.services,
+                otherServiceNote: item.otherServiceNote,
+                amountInr: new Prisma.Decimal(item.amountInr),
+                upiAmountInr: new Prisma.Decimal(item.upiAmountInr),
+                cashAmountInr: new Prisma.Decimal(item.cashAmountInr),
+                isPaid: true,
+                paidAt: now,
+                completedAt: now,
+                otpPhone: job.phone,
+                otpVerified: true,
+                otpBypassReason: null,
+                otpVerifiedAt: now,
+              },
+              include: workInclude,
+            });
+            rows.push(created);
+          }
+
+          await tx.whatsappOtpJob.update({
+            where: { id: job.id },
+            data: {
+              status: "VERIFIED",
+              verifiedAt: now,
+              workIds: rows.map((r) => r.id),
+            },
+          });
+
+          return rows;
+        });
+
+        const serializedList = createdRows.map(serializeWork);
+        await notifyWorksCompleted(req, serializedList);
+
+        res.status(201).json(
+          new ApiResponse(
+            201,
+            {
+              work: serializedList[0],
+              works: serializedList,
+            },
+            serializedList.length > 1
+              ? `${serializedList.length} offline works verified & registered as Done.`
+              : "Offline work verified & registered as Done.",
+          ),
+        );
+        return;
+      }
+
+      if (rawBypassReason.length < 3) {
+        throw new ApiError(
+          400,
+          "Customer WhatsApp OTP verification (or a bypass reason after attempting OTP) is required before registering offline work.",
+        );
+      }
+
+      const adminRow = await prisma.user.findUnique({
+        where: { id: adminId },
+        select: { allowOtpBypass: true },
+      });
+      if (req.user.role !== "ADMIN" && adminRow && !adminRow.allowOtpBypass) {
+        throw new ApiError(
+          403,
+          "OTP verification is strictly required by your administrator.",
+        );
+      }
+
+      const createdRows = await prisma.$transaction(
+        normalizedItems.map((item) =>
+          prisma.workLog.create({
+            data: {
+              batchId,
+              mode: "OFFLINE",
+              status: "DONE",
+              employeeId: req.user!.id,
+              clientId: null,
+              customerName: item.customerName,
+              vehicleNumber: item.vehicleNumber,
+              customerContact: item.customerContact,
+              services: item.services,
+              otherServiceNote: item.otherServiceNote,
+              amountInr: new Prisma.Decimal(item.amountInr),
+              upiAmountInr: new Prisma.Decimal(item.upiAmountInr),
+              cashAmountInr: new Prisma.Decimal(item.cashAmountInr),
+              isPaid: true,
+              paidAt: now,
+              completedAt: now,
+              otpPhone: optionalPhone,
+              otpVerified: false,
+              otpBypassReason: rawBypassReason,
+              otpVerifiedAt: null,
+            },
+            include: workInclude,
+          }),
+        ),
+      );
+
+      const serializedList = createdRows.map(serializeWork);
+      await notifyWorksCompleted(req, serializedList);
+
+      const first = serializedList[0];
+      const grandTotal = serializedList.reduce((s, w) => s + w.amountInr, 0);
+      void sendPushToUsers([adminId], {
+        title: "Offline Work Registered Without OTP",
+        body: `${first.employeeName} marked ₹${grandTotal} Done WITHOUT OTP for ${first.customerName} — Reason: ${rawBypassReason}`,
+        data: {
+          type: "offline_paid_no_otp",
+          workId: first.id,
+        },
+      });
+
+      res.status(201).json(
+        new ApiResponse(
+          201,
+          {
+            work: serializedList[0],
+            works: serializedList,
+          },
+          serializedList.length > 1
+            ? `${serializedList.length} offline works registered (Without OTP).`
+            : "Offline work registered (Without OTP).",
+        ),
+      );
+      return;
+    }
+
     const createdRows = await prisma.$transaction(
       normalizedItems.map((item) => {
         return prisma.workLog.create({
@@ -1367,11 +1571,8 @@ export const sendOfflinePaymentOtp = async (
         ? [req.body.workId]
         : [];
     const workIds = Array.from(
-      new Set(rawIds.filter((x): x is string => typeof x === "string")),
+      new Set(rawIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0)),
     );
-    if (workIds.length === 0) {
-      throw new ApiError(400, "Select at least one offline job.");
-    }
     for (const wid of workIds) {
       assertValidUuid(wid, "work ID");
     }
@@ -1384,22 +1585,35 @@ export const sendOfflinePaymentOtp = async (
       );
     }
 
-    const works = await prisma.workLog.findMany({
-      where: { id: { in: workIds } },
-      orderBy: { createdAt: "asc" },
-    });
-    if (works.length !== workIds.length) {
-      throw new ApiError(404, "One or more offline work entries not found.");
-    }
-    for (const w of works) {
-      if (req.user.role !== "ADMIN" && w.employeeId !== req.user.id) {
-        throw new ApiError(403, "You can only collect payment for your own jobs.");
+    let works: Array<{
+      id: string;
+      employeeId: string;
+      mode: string;
+      isPaid: boolean;
+      amountInr: Prisma.Decimal;
+      customerName: string;
+      vehicleNumber: string;
+      services: string[];
+    }> = [];
+
+    if (workIds.length > 0) {
+      works = await prisma.workLog.findMany({
+        where: { id: { in: workIds } },
+        orderBy: { createdAt: "asc" },
+      });
+      if (works.length !== workIds.length) {
+        throw new ApiError(404, "One or more offline work entries not found.");
       }
-      if (w.mode !== "OFFLINE") {
-        throw new ApiError(400, "OTP payment verification is only for offline jobs.");
-      }
-      if (w.isPaid) {
-        throw new ApiError(400, "One or more selected jobs are already marked paid.");
+      for (const w of works) {
+        if (req.user.role !== "ADMIN" && w.employeeId !== req.user.id) {
+          throw new ApiError(403, "You can only collect payment for your own jobs.");
+        }
+        if (w.mode !== "OFFLINE") {
+          throw new ApiError(400, "OTP payment verification is only for offline jobs.");
+        }
+        if (w.isPaid) {
+          throw new ApiError(400, "One or more selected jobs are already marked paid.");
+        }
       }
     }
 
@@ -1413,7 +1627,7 @@ export const sendOfflinePaymentOtp = async (
       if (totalUpi + totalCash <= 0) {
         throw new ApiError(400, "Enter a positive UPI or Cash amount.");
       }
-    } else {
+    } else if (works.length > 0) {
       totalCash = works.reduce((s, w) => s + Number(w.amountInr.toString()), 0);
     }
     const totalAmountInr = Math.round((totalUpi + totalCash) * 100) / 100;
@@ -1430,7 +1644,13 @@ export const sendOfflinePaymentOtp = async (
     const otp = String(crypto.randomInt(100000, 999999));
     const requestId = crypto.randomBytes(16).toString("hex");
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-    const customerName = works[0].customerName;
+    const customerName =
+      works.length > 0
+        ? works[0].customerName
+        : typeof req.body?.customerName === "string" &&
+            req.body.customerName.trim()
+          ? req.body.customerName.trim().slice(0, 120)
+          : "Customer";
 
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const priorJobsForPhone = await prisma.whatsappOtpJob.findMany({
@@ -1449,16 +1669,31 @@ export const sendOfflinePaymentOtp = async (
     );
     const suspiciousRepeatPhone = otherCustomerNames.size >= 2;
 
-    const vehicleNumbers = Array.from(
-      new Set(
-        works
-          .map((w) => w.vehicleNumber.trim())
-          .filter((v) => v.length > 0),
-      ),
-    );
-    const servicesSummary = Array.from(
-      new Set(works.flatMap((w) => w.services)),
-    ).join(", ");
+    const vehicleNumbers =
+      works.length > 0
+        ? Array.from(
+            new Set(
+              works
+                .map((w) => w.vehicleNumber.trim())
+                .filter((v) => v.length > 0),
+            ),
+          )
+        : Array.isArray(req.body?.vehicleNumbers)
+          ? Array.from(
+              new Set(
+                (req.body.vehicleNumbers as unknown[])
+                  .filter((v): v is string => typeof v === "string")
+                  .map((v) => v.trim().toUpperCase())
+                  .filter((v) => v.length > 0),
+              ),
+            )
+          : [];
+    const servicesSummary =
+      works.length > 0
+        ? Array.from(new Set(works.flatMap((w) => w.services))).join(", ")
+        : typeof req.body?.servicesSummary === "string"
+          ? req.body.servicesSummary.trim().slice(0, 200)
+          : "";
 
     const messageText = buildWhatsappOtpMessage({
       customerName,
